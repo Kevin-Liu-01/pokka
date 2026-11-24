@@ -1,0 +1,15 @@
+.DS_Store
+.venv/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+!.env.example
+external/
+data/
+runs/
+checkpoints/
+outputs/
+*.pt
+*.pth
+*.safetensors
