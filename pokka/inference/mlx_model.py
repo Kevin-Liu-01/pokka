@@ -539,46 +539,93 @@ class PokkaMiniMLX(nn.Module):
         self._compiled_b2_steps[lsd_decode_steps] = step_fn
         return step_fn
 
-    def _get_compiled_b1_step(self, lsd_decode_steps: int):
-        fn = self._compiled_b1_steps.get(lsd_decode_steps)
+    def _get_fused_flow_1step(self):
+        """Build cached precomputed timestep + fused 7-in-1 adaLN matmul for 1-step LSD flow_net."""
+        fl = self.flow_lm
+        fn = fl.flow_net
+        fdtype = self.flow_dtype
+        key = (fn.input_proj.weight, fdtype)
+        cached = self.__dict__.get("_fused_flow_1step_cache")
+        if cached is not None and cached[0] is key[0] and cached[1] == key[1]:
+            return cached[2]
+
+        s0 = mx.zeros((1, 1), dtype=mx.float32)
+        t1 = mx.ones((1, 1), dtype=mx.float32)
+        t_const = ((fn.time_embed[0](s0) + fn.time_embed[1](t1)) / 2.0).astype(fdtype)
+        W_ada = mx.concatenate(
+            [b.adaLN_modulation[1].weight for b in fn.res_blocks]
+            + [fn.final_layer.adaLN_modulation[1].weight],
+            axis=0,
+        ).astype(fdtype)
+        b_ada = mx.concatenate(
+            [b.adaLN_modulation[1].bias for b in fn.res_blocks]
+            + [fn.final_layer.adaLN_modulation[1].bias],
+            axis=0,
+        ).astype(fdtype)
+        mx.eval(t_const, W_ada, b_ada)
+
+        blocks = [(b.in_ln, b.mlp[0], b.mlp[2]) for b in fn.res_blocks]
+        fin_ln, fin_lin = fn.final_layer.norm_final, fn.final_layer.linear
+        in_proj, cond_emb = fn.input_proj, fn.cond_embed
+        C = fn.model_channels
+
+        def flow_1step(z: mx.array, noise: mx.array) -> mx.array:
+            xf = noise.astype(fdtype)
+            hf = in_proj(xf)
+            yf = t_const + cond_emb(z.astype(fdtype))
+            mods = nn.silu(yf) @ W_ada.T + b_ada
+            off = 0
+            for ln, l1, l2 in blocks:
+                sh = mods[:, off : off + C]
+                sc = mods[:, off + C : off + 2 * C]
+                gt = mods[:, off + 2 * C : off + 3 * C]
+                off += 3 * C
+                u = ln(hf) * (1.0 + sc) + sh
+                u = l2(nn.silu(l1(u)))
+                hf = hf + gt * u
+            f_sh = mods[:, off : off + C]
+            f_sc = mods[:, off + C : off + 2 * C]
+            vel = fin_lin(fin_ln(hf) * (1.0 + f_sc) + f_sh)
+            return noise.astype(mx.float32) + vel.astype(mx.float32)
+
+        self.__dict__["_fused_flow_1step_cache"] = (key[0], key[1], flow_1step)
+        return flow_1step
+
+    def _get_compiled_b1_step(self, lsd_decode_steps: int, cache_len: int):
+        cache_key = (lsd_decode_steps, cache_len)
+        fn = self._compiled_b1_steps.get(cache_key)
         if fn is not None:
             return fn
         fl = self.flow_lm
         cdtype = self.compute_dtype
         fdtype = self.flow_dtype
-        inv_freq = self._inv_freq
+        flow_1step = self._get_fused_flow_1step() if lsd_decode_steps == 1 else None
+        idx = mx.arange(cache_len, dtype=mx.int32)[None, None, None, :]
+        zero_c = mx.array(0.0, dtype=cdtype)
+        ninf_c = mx.array(-mx.inf, dtype=cdtype)
 
         @mx.compile
         def step_fn(prev, k_caches, v_caches, slot, noise):
             x = fl.input_linear(prev.astype(cdtype))
+            mask = mx.where(idx <= slot, zero_c, ninf_c)
 
-            pos = slot.astype(mx.float32)[None, None, None, None]
-            angles = pos * inv_freq[None, None, None, :]
-            cos = mx.cos(angles).astype(cdtype)
-            sin = mx.sin(angles).astype(cdtype)
-
-            cache_len = k_caches[0].shape[2]
-            idx = mx.arange(cache_len, dtype=mx.int32)[None, None, None, :]
-            mask = mx.where(
-                idx <= slot,
-                mx.array(0.0, dtype=cdtype),
-                mx.array(-mx.inf, dtype=cdtype),
-            )
-
-            h, k_caches, v_caches = fl.transformer.step_batched(
-                x, k_caches, v_caches, slot, cos, sin, mask
+            h, k_caches, v_caches = fl.transformer.step_b1(
+                x, k_caches, v_caches, slot, mask
             )
             h = fl.out_norm(h)[:, -1, :]
             if fl.z_proj is not None:
                 h = fl.z_proj(h)
             z = h.astype(mx.float32)
             eos_logit = fl.out_eos(z)[0, 0]
-            next_lat = lsd_decode(
-                partial(fl.flow_net, z.astype(fdtype)), noise.astype(fdtype), lsd_decode_steps
-            ).astype(mx.float32)
+            if flow_1step is not None:
+                next_lat = flow_1step(z, noise)
+            else:
+                next_lat = lsd_decode(
+                    partial(fl.flow_net, z.astype(fdtype)), noise.astype(fdtype), lsd_decode_steps
+                ).astype(mx.float32)
             return next_lat, eos_logit, k_caches, v_caches
 
-        self._compiled_b1_steps[lsd_decode_steps] = step_fn
+        self._compiled_b1_steps[cache_key] = step_fn
         return step_fn
 
     def stream_audio(
@@ -809,7 +856,9 @@ class PokkaMiniMLX(nn.Module):
             return
 
         # Compiled single-pass B=1 path (cfg_coef == 1.0)
-        k_c, v_c = fl.transformer.init_cache(1, cache_len, dtype=cdtype)
+        # Start with a tight 256-slot KV cache when possible and grow by +256 on demand.
+        b1_cache_len = ((p_c + 64 + 255) // 256) * 256
+        k_c, v_c = fl.transformer.init_cache(1, b1_cache_len, dtype=cdtype)
         t_f0 = time.perf_counter()
         x_bos = fl.input_linear(prev.astype(cdtype))
         if self.prefix_lm:
@@ -827,9 +876,12 @@ class PokkaMiniMLX(nn.Module):
             noise = mx.array(noise_override[0:1], dtype=mx.float32)
         else:
             noise = mx.random.normal(shape=(1, fl.ldim), dtype=mx.float32) * std
-        next_lat = lsd_decode(
-            partial(fl.flow_net, z.astype(fdtype)), noise.astype(fdtype), lsd_decode_steps
-        ).astype(mx.float32)
+        if lsd_decode_steps == 1:
+            next_lat = self._get_fused_flow_1step()(z, noise)
+        else:
+            next_lat = lsd_decode(
+                partial(fl.flow_net, z.astype(fdtype)), noise.astype(fdtype), lsd_decode_steps
+            ).astype(mx.float32)
         prev = next_lat[:, None, :]
         mx.eval(eos_arr, prev, k_c, v_c)
         prefill_flow_ms = (time.perf_counter() - t_f0) * 1000.0
@@ -856,19 +908,53 @@ class PokkaMiniMLX(nn.Module):
                 if res is not None:
                     yield res
 
-        step_fn = self._get_compiled_b1_step(lsd_decode_steps)
+        step_fn = self._get_compiled_b1_step(lsd_decode_steps, b1_cache_len)
+
+        def _enqueue_b1(step_idx: int, prev_in, kc_in, vc_in):
+            nonlocal b1_cache_len, step_fn
+            slot_val = p_c + step_idx
+            if slot_val >= b1_cache_len:
+                grow = 256
+                pad_shape = (1, fl.transformer.num_kv_heads, grow, fl.transformer.head_dim)
+                kc_in = [mx.concatenate([k, mx.zeros(pad_shape, dtype=cdtype)], axis=2) for k in kc_in]
+                vc_in = [mx.concatenate([v, mx.zeros(pad_shape, dtype=cdtype)], axis=2) for v in vc_in]
+                b1_cache_len += grow
+                step_fn = self._get_compiled_b1_step(lsd_decode_steps, b1_cache_len)
+            if noise_override is not None:
+                n_arr = mx.array(noise_override[step_idx : step_idx + 1], dtype=mx.float32)
+            else:
+                n_arr = mx.random.normal(shape=(1, fl.ldim), dtype=mx.float32) * std
+            slot_arr = mx.array(slot_val, dtype=mx.int32)
+            n_lat, e_arr, kc_out, vc_out = step_fn(prev_in, kc_in, vc_in, slot_arr, n_arr)
+            p_out = n_lat[:, None, :]
+            mx.async_eval(e_arr, p_out, kc_out, vc_out)
+            return p_out, e_arr, kc_out, vc_out
+
+        # 1-step async_eval pipelining: keep the next frame queued on Metal while CPU checks EOS & yields PCM.
+        pending = (
+            _enqueue_b1(1, prev, k_c, v_c)
+            if max_steps > 1 and (noise_override is None or 1 < len(noise_override))
+            else None
+        )
+
         for step in range(1, max_steps):
             t_f = time.perf_counter()
-            if noise_override is not None:
-                noise = mx.array(noise_override[step : step + 1], dtype=mx.float32)
-            else:
-                noise = mx.random.normal(shape=(1, fl.ldim), dtype=mx.float32) * std
-            slot_arr = mx.array(p_c + step, dtype=mx.int32)
-            next_lat, eos_arr, k_c, v_c = step_fn(prev, k_c, v_c, slot_arr, noise)
-            prev_next = next_lat[:, None, :]
-            mx.eval(eos_arr, prev_next, k_c, v_c)
+            if pending is None:
+                pending = _enqueue_b1(step, prev, k_c, v_c)
+            prev_cur, eos_cur, k_c, v_c = pending
+            pending = None
+
+            # Speculatively queue step + 1 before syncing step's EOS scalar to eliminate CPU<->GPU bubble.
+            can_prefetch = (
+                step + 1 < max_steps
+                and (noise_override is None or step + 1 < len(noise_override))
+                and (eos_trigger is None or step + 1 < eos_trigger + steps_after_eos)
+            )
+            if can_prefetch:
+                pending = _enqueue_b1(step + 1, prev_cur, k_c, v_c)
+
+            eos_logit = float(eos_cur.item())
             flow_ms_total += (time.perf_counter() - t_f) * 1000.0
-            eos_logit = float(eos_arr.item())
 
             if eos_trigger is None and step >= min_steps_before_eos and eos_logit > eos_threshold:
                 eos_trigger = step
@@ -877,7 +963,7 @@ class PokkaMiniMLX(nn.Module):
             elif eos_trigger is not None and step >= eos_trigger + steps_after_eos:
                 break
 
-            prev = prev_next
+            prev = prev_cur
             steps_generated += 1
             lat_buf.append(prev)
             ready = (
@@ -915,6 +1001,8 @@ class PokkaMiniMLX(nn.Module):
         voice_latents: mx.array,
         **kwargs,
     ) -> tuple[np.ndarray, dict[str, Any]]:
+        if "mimi_chunk_frames" not in kwargs:
+            kwargs = {**kwargs, "mimi_chunk_frames": 8}
         profile: dict[str, float] = {}
         chunks = []
         eos_logits = []
@@ -959,6 +1047,8 @@ class PokkaMiniMLX(nn.Module):
         encode_fn = lambda s: frontend.encode(language, s, variety=variety)
         plan = split_text_for_tts(text, encode_fn, max_tokens=max_tokens_per_chunk)
         fade_samples = max(0, round(fade_ms * 24.0))
+        if "mimi_chunk_frames" not in stream_kwargs:
+            stream_kwargs = {**stream_kwargs, "mimi_chunk_frames": 4}
 
         for c_idx, (chunk_text, is_para_end) in enumerate(plan):
             tok_ids = encode_fn(chunk_text)

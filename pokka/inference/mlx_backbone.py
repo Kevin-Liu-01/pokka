@@ -48,8 +48,20 @@ class RMSNorm(nn.Module):
         self.eps = eps
         self.weight = mx.ones((dim,), dtype=mx.float32)
 
+    def _w(self, dtype: mx.Dtype) -> mx.array:
+        w = self.weight
+        if w.dtype == dtype:
+            return w
+        cached = self.__dict__.get("_w_cache")
+        if cached is not None and cached[0] is w and cached[1] == dtype:
+            return cached[2]
+        wc = w.astype(dtype)
+        mx.eval(wc)
+        self.__dict__["_w_cache"] = (w, dtype, wc)
+        return wc
+
     def __call__(self, x: mx.array) -> mx.array:
-        return mx.fast.rms_norm(x, self.weight.astype(x.dtype), self.eps)
+        return mx.fast.rms_norm(x, self._w(x.dtype), self.eps)
 
 
 def _apply_rope_per_row(x: mx.array, cos: mx.array, sin: mx.array) -> mx.array:
@@ -208,7 +220,7 @@ class V4Attention(nn.Module):
         v_raw = v
 
         if self.v_res_logit is not None:
-            lam = mx.sigmoid(self.v_res_logit).astype(v.dtype)
+            lam = self._v_res_lam(v.dtype)
             v = (1.0 - lam) * v + lam * v0.astype(v.dtype)
 
         if self.q_norm is not None:
@@ -217,6 +229,81 @@ class V4Attention(nn.Module):
 
         q = _apply_rope_per_row(q.transpose(0, 2, 1, 3), cos, sin)
         k = _apply_rope_per_row(k.transpose(0, 2, 1, 3), cos, sin)
+        v = v.transpose(0, 2, 1, 3)
+
+        k_cache = mx.slice_update(k_cache, k, start_indices=slot, axes=[2])
+        v_cache = mx.slice_update(v_cache, v, start_indices=slot, axes=[2])
+
+        out = mx.fast.scaled_dot_product_attention(
+            q, k_cache, v_cache, scale=self.scale, mask=mask
+        )
+        out = out.transpose(0, 2, 1, 3).reshape(b, t, self.embed_dim)
+        if gate is not None:
+            out = out * mx.sigmoid(gate)
+        out = self.out_proj(out)
+        return out, k_cache, v_cache, (v_raw if self.return_v else None)
+
+    def _v_res_lam(self, dtype: mx.Dtype) -> mx.array:
+        logit = self.v_res_logit
+        cached = self.__dict__.get("_lam_cache")
+        if cached is not None and cached[0] is logit and cached[1] == dtype:
+            return cached[2]
+        lam = mx.sigmoid(logit).astype(dtype)
+        mx.eval(lam)
+        self.__dict__["_lam_cache"] = (logit, dtype, lam)
+        return lam
+
+    def step_b1(
+        self,
+        query: mx.array,
+        k_cache: mx.array,
+        v_cache: mx.array,
+        slot: mx.array,
+        mask: mx.array,
+        v0: mx.array | None = None,
+    ) -> tuple[mx.array, mx.array, mx.array, mx.array | None]:
+        """Single-token compiled B=1 step using fused `mx.fast.rope` and cached norm/residual tensors."""
+        b, t, _ = query.shape
+        d = self.head_dim
+        projected = self.in_proj(query)
+
+        if self.gated_attn:
+            q = projected[..., : self.embed_dim].reshape(b, t, self.num_heads, d)
+            gate = projected[..., self.embed_dim : 2 * self.embed_dim]
+            kv = projected[..., 2 * self.embed_dim :].reshape(b, t, 2, self.num_kv_heads, d)
+        else:
+            q = projected[..., : self.embed_dim].reshape(b, t, self.num_heads, d)
+            gate = None
+            kv = projected[..., self.embed_dim :].reshape(b, t, 2, self.num_kv_heads, d)
+
+        k = kv[:, :, 0]
+        v = kv[:, :, 1]
+        v_raw = v
+
+        if self.v_res_logit is not None:
+            lam = self._v_res_lam(v.dtype)
+            v = (1.0 - lam) * v + lam * v0
+
+        if self.q_norm is not None:
+            q = self.q_norm(q)
+            k = self.k_norm(k)
+
+        q = mx.fast.rope(
+            q.transpose(0, 2, 1, 3),
+            dims=self.rope_dims,
+            traditional=True,
+            base=self.max_period,
+            scale=1.0,
+            offset=slot,
+        )
+        k = mx.fast.rope(
+            k.transpose(0, 2, 1, 3),
+            dims=self.rope_dims,
+            traditional=True,
+            base=self.max_period,
+            scale=1.0,
+            offset=slot,
+        )
         v = v.transpose(0, 2, 1, 3)
 
         k_cache = mx.slice_update(k_cache, k, start_indices=slot, axes=[2])
@@ -302,6 +389,28 @@ class V4TransformerLayer(nn.Module):
     ) -> tuple[mx.array, mx.array, mx.array, mx.array | None]:
         attn_out, k_cache, v_cache, v_raw = self.self_attn.step_batched(
             self.norm1(x), k_cache, v_cache, slot, cos, sin, mask, v0=v0
+        )
+        if self.norm1_post is not None:
+            attn_out = self.norm1_post(attn_out)
+        x = x + attn_out
+        gate, up = mx.split(self.linear1(self.norm2(x)), 2, axis=-1)
+        ffn_out = self.linear2(nn.silu(gate) * up)
+        if self.norm2_post is not None:
+            ffn_out = self.norm2_post(ffn_out)
+        x = x + ffn_out
+        return x, k_cache, v_cache, v_raw
+
+    def step_b1(
+        self,
+        x: mx.array,
+        k_cache: mx.array,
+        v_cache: mx.array,
+        slot: mx.array,
+        mask: mx.array,
+        v0: mx.array | None = None,
+    ) -> tuple[mx.array, mx.array, mx.array, mx.array | None]:
+        attn_out, k_cache, v_cache, v_raw = self.self_attn.step_b1(
+            self.norm1(x), k_cache, v_cache, slot, mask, v0=v0
         )
         if self.norm1_post is not None:
             attn_out = self.norm1_post(attn_out)
@@ -401,6 +510,27 @@ class V4Transformer(nn.Module):
         for i, layer in enumerate(self.layers):
             x, kc, vc, v_raw = layer.step_batched(
                 x, k_caches[i], v_caches[i], slot, cos, sin, mask, v0=v0
+            )
+            if i == 0:
+                v0 = v_raw
+            new_k.append(kc)
+            new_v.append(vc)
+        return x, new_k, new_v
+
+    def step_b1(
+        self,
+        x: mx.array,
+        k_caches: list[mx.array],
+        v_caches: list[mx.array],
+        slot: mx.array,
+        mask: mx.array,
+    ) -> tuple[mx.array, list[mx.array], list[mx.array]]:
+        new_k = []
+        new_v = []
+        v0 = None
+        for i, layer in enumerate(self.layers):
+            x, kc, vc, v_raw = layer.step_b1(
+                x, k_caches[i], v_caches[i], slot, mask, v0=v0
             )
             if i == 0:
                 v0 = v_raw
