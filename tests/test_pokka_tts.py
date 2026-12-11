@@ -1,0 +1,45 @@
+"""Tests for top-level `pokka` package exports and `PokkaTTS` high-level API."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import pokka
+from pokka import LANGUAGES, VARIETIES, PokkaTTS, PokkaV5Frontend
+
+
+def test_top_level_exports_and_default_frontend() -> None:
+    assert len(LANGUAGES) == 25
+    assert len(VARIETIES) == 10
+    fe = PokkaV5Frontend()
+    ids = fe.encode("en", "Dr. Smith paid $1,482.50 in 2026.", variety="en-US")
+    assert len(ids) > 5
+    assert hasattr(pokka, "PokkaTTS")
+    assert hasattr(pokka, "load_mini_mlx_package")
+
+
+def test_pokka_tts_from_pretrained_local_bundle() -> None:
+    bundle = Path("outputs/pokka-mini-v5-12l-mlx-q4")
+    if not bundle.exists():
+        pytest.skip("Local Mini 12L MLX bundle not present")
+
+    tts = PokkaTTS.from_pretrained(bundle)
+    voices = tts.list_voices()
+    assert len(voices) == 30
+    assert "en-gb-m" in voices
+
+    wav, info = tts.generate(
+        "Hello from Pokka v5.",
+        lang="en",
+        voice="en-gb-m",
+        variety="en-GB",
+        temp=0.25,
+    )
+    assert isinstance(wav, np.ndarray)
+    assert wav.dtype == np.float32
+    assert len(wav) > 2400
+    assert info["seconds"] > 0.1
+    assert info["rt"] > 1.0

@@ -1,5 +1,9 @@
 {
   "repository": "https://github.com/kyutai-labs/pocket-tts.git",
   "commit": "bc4d640c925a3782092a841e9bc7ba442a65a838",
-  "reviewed_on": "2026-11-23"
+  "reviewed_on": "2026-11-23",
+  "mlx_audio": {
+    "repository": "https://github.com/Blaizzy/mlx-audio.git",
+    "commit": "db4b2e736a52dcf877384629412fb281f42f262d"
+  }
 }

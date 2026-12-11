@@ -1,0 +1,422 @@
+"""Comprehensive unit tests for Pokka v5 frontend, normalizer, and 12,160-ID tokenizer."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import random
+import shutil
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from tokenizers import Tokenizer
+
+from pokka import constants as C
+from pokka.frontend.frontend import (
+    CONTROLS,
+    FR_LIAISON_SKIP,
+    NORMALIZER_VERSION,
+    RU_STRESSED_VOWELS,
+    PokkaV5Frontend,
+    all_phonetic_tokens,
+    clean_text,
+    detect_language,
+    has_arabic_diacritics,
+    phonetic_token_inventory,
+    strip_arabic_diacritics,
+)
+from pokka.frontend.normalizer import normalize_text
+from pokka.frontend.tokenizer_builder import build_v5_tokenizer
+
+
+@pytest.fixture(scope="module")
+def fe() -> PokkaV5Frontend:
+    return PokkaV5Frontend(
+        tokenizer_path=C.V5_TOKENIZER_PATH,
+        pin_path=C.V5_FRONTEND_PIN_PATH,
+        assets_dir=C.V5_ASSETS_DIR,
+        verify_pin=True,
+    )
+
+
+def tok_strs(fe: PokkaV5Frontend, lang: str, text: str, **kwargs) -> list[str]:
+    ids = fe.encode(lang, text, **kwargs)
+    prefix_len = 2 if kwargs.get("variety") is not None else 1
+    return [fe.tokenizer.id_to_token(i) for i in ids[prefix_len:]]
+
+
+def test_vocab_size_and_v4_compatibility(fe: PokkaV5Frontend):
+    assert fe.vocab_size == 12160
+    assert fe.vocab_size % 64 == 0
+    v4_tok = Tokenizer.from_file(str(C.V4_TOKENIZER_PATH))
+    v4_vocab = v4_tok.get_vocab()
+    v5_vocab = fe.tokenizer.get_vocab()
+    for token, tid in v4_vocab.items():
+        assert v5_vocab[token] == tid, f"v4 token {token!r} shifted ID"
+    assert sorted(v5_vocab.values()) == list(range(12160))
+
+    inv = phonetic_token_inventory()
+    assert len(inv["en"]) == 50
+    assert len(inv["fr"]) == 39
+    assert "<en:ˈ>" in inv["en"]
+    assert "<en:ˌ>" in inv["en"]
+    assert "<en:ɒ>" in inv["en"]
+    # Zero cross-lingual token overlap between <en:*> and <fr:*>
+    assert set(inv["en"]).isdisjoint(set(inv["fr"]))
+    for v in ("en-US", "en-GB", "en-AU", "pt-BR", "pt-PT", "ar-MSA", "ar-EG", "ar-LEV", "ar-GLF", "ar-MAG"):
+        assert v in fe.variety_token_ids
+    for rv in RU_STRESSED_VOWELS:
+        enc = fe.tokenizer.encode(rv, add_special_tokens=False)
+        assert len(enc.ids) == 1
+        assert fe.tokenizer.decode(enc.ids) == rv
+
+
+def test_strict_pin_verification(tmp_path: Path):
+    assets_copy = tmp_path / "assets"
+    shutil.copytree(C.V5_ASSETS_DIR, assets_copy)
+    tok_copy = tmp_path / C.V5_TOKENIZER_PATH.name
+    pin_copy = tmp_path / C.V5_FRONTEND_PIN_PATH.name
+    shutil.copy2(C.V5_TOKENIZER_PATH, tok_copy)
+    shutil.copy2(C.V5_FRONTEND_PIN_PATH, pin_copy)
+
+    # Valid pin passes.
+    PokkaV5Frontend(tok_copy, pin_copy, assets_dir=assets_copy, verify_pin=True)
+
+    # Bad tokenizer hash fails.
+    bad_pin = json.loads(pin_copy.read_text())
+    bad_pin["tokenizer_sha256"] = "0" * 64
+    pin_copy.write_text(json.dumps(bad_pin))
+    with pytest.raises(ValueError, match="Tokenizer SHA-256"):
+        PokkaV5Frontend(tok_copy, pin_copy, assets_dir=assets_copy, verify_pin=True)
+
+    # Bad asset hash fails.
+    shutil.copy2(C.V5_FRONTEND_PIN_PATH, pin_copy)
+    bad_pin = json.loads(pin_copy.read_text())
+    bad_pin["asset_sha256"]["en_us"] = "f" * 64
+    pin_copy.write_text(json.dumps(bad_pin))
+    with pytest.raises(ValueError, match="Asset SHA-256"):
+        PokkaV5Frontend(tok_copy, pin_copy, assets_dir=assets_copy, verify_pin=True)
+
+    # Bad normalizer version fails.
+    shutil.copy2(C.V5_FRONTEND_PIN_PATH, pin_copy)
+    bad_pin = json.loads(pin_copy.read_text())
+    bad_pin["normalizer_version"] = "0.0.0"
+    pin_copy.write_text(json.dumps(bad_pin))
+    with pytest.raises(ValueError, match="Normalizer version"):
+        PokkaV5Frontend(tok_copy, pin_copy, assets_dir=assets_copy, verify_pin=True)
+
+    # verify_pin=False bypasses.
+    PokkaV5Frontend(tok_copy, pin_copy, assets_dir=assets_copy, verify_pin=False)
+
+
+def test_hard_english_words_and_possessives(fe: PokkaV5Frontend):
+    hard_words = [
+        "Worcestershire",
+        "quinoa",
+        "hors d'oeuvres",
+        "hyperbole",
+        "synecdoche",
+        "colonel's",
+        "ophthalmologist",
+        "bureaucracy",
+        "don't",
+        "I've",
+    ]
+    for w in hard_words:
+        toks = tok_strs(fe, "en", w, variety="en-US")
+        en_toks = [t for t in toks if t.startswith("<en:")]
+        assert len(en_toks) >= 2, f"Expected <en:*> IPA tokens for {w!r}, got {toks}"
+        assert not any(t.startswith("<fr:") for t in toks)
+
+    # Verify possessive voicing: colonel's ends in /z/, cat's in /s/, church's in /ɪz/
+    assert tok_strs(fe, "en", "colonel's", variety="en-US")[-1] == "<en:z>"
+    assert tok_strs(fe, "en", "cat's", variety="en-US")[-1] == "<en:s>"
+    assert tok_strs(fe, "en", "church's", variety="en-US")[-2:] == ["<en:ɪ>", "<en:z>"]
+
+
+def test_english_heteronyms_fall_back_to_raw_bpe(fe: PokkaV5Frontend):
+    for hw in ("read", "lead", "live", "wind", "tear", "bow", "bass", "present", "record"):
+        for var in ("en-US", "en-GB"):
+            toks = tok_strs(fe, "en", hw, variety=var)
+            assert not any(t.startswith("<en:") for t in toks), (
+                f"Heteronym {hw!r} ({var}) must skip IPA for Prefix-LM, got {toks}"
+            )
+            assert fe.tokenizer.decode(fe.encode("en", hw, variety=var)[2:]) == hw
+
+
+def test_english_normalizer_numbers_acronyms_abbrevs(fe: PokkaV5Frontend):
+    lex, _ = fe._get_en_dict("en-US")
+    assert normalize_text("$1,482.50", "en", en_known_words=lex) == (
+        "one thousand four hundred eighty-two dollars and fifty cents"
+    )
+    assert normalize_text("37.5%", "en", en_known_words=lex) == "thirty-seven point five percent"
+    assert normalize_text("19th", "en", en_known_words=lex) == "nineteenth"
+    assert normalize_text("in 2026", "en", en_known_words=lex) == "in twenty twenty-six"
+    assert normalize_text("Q3", "en", en_known_words=lex) == "Q three"
+    assert normalize_text("FBI", "en", en_known_words=lex) == "F B I"
+    assert normalize_text("API", "en", en_known_words=lex) == "A P I"
+    assert normalize_text("GPU", "en", en_known_words=lex) == "G P U"
+    assert normalize_text("NASA", "en", en_known_words=lex) == "NASA"
+    assert normalize_text("NATO", "en", en_known_words=lex) == "NATO"
+    assert normalize_text("Dr. Smith lives on Main St.", "en", en_known_words=lex) == (
+        "Doctor Smith lives on Main Street"
+    )
+    assert normalize_text("St. Louis at 120 km/h", "en", en_known_words=lex) == (
+        "Saint Louis at one hundred twenty kilometers per hour"
+    )
+    # Shouted ALL-CAPS utterances must NOT spell out regular words!
+    assert normalize_text("STOP RIGHT NOW PLEASE", "en", en_known_words=lex) == (
+        "STOP RIGHT NOW PLEASE"
+    )
+    # Variety-aware negative numbers, signed units/currency/percent, bare degrees, AM/PM, Roman IV, Ph.D.
+    assert normalize_text("-42.5°C and -$5.20 at 45° north", "en", en_known_words=lex, variety="en-US") == (
+        "negative forty-two point five degrees Celsius and negative five dollars and twenty cents at forty-five degrees north"
+    )
+    assert normalize_text("-42.5°C and -$5.20", "en", en_known_words=lex, variety="en-GB") == (
+        "minus forty-two point five degrees Celsius and minus five dollars and twenty cents"
+    )
+    assert normalize_text("+3.5% at 8 AM, 5 p.m., 10 a.m., and 8:05 a.m.", "en", en_known_words=lex) == (
+        "plus three point five percent at eight A M, five P M, ten A M, and eight oh five A M"
+    )
+    assert normalize_text("Chapter IV: Ph.D. in LA LA LAND", "en", en_known_words=lex) == (
+        "Chapter IV: P H D in LA LA LAND"
+    )
+
+    # Weak/strong articles "the" and "a" fall back to raw BPE so Prefix-LM handles prevocalic reduction
+    assert not any(t.startswith("<en:") for t in tok_strs(fe, "en", "the", variety="en-US"))
+    assert not any(t.startswith("<en:") for t in tok_strs(fe, "en", "a", variety="en-US"))
+    # Invalid inline IPA override falls back cleanly to literal word
+    bad_ov = tok_strs(fe, "en", "Hello [fake](/xyz/)!", variety="en-US", allow_overrides=True)
+    assert fe.tokenizer.decode([fe.tokenizer.token_to_id(t) for t in bad_ov if not t.startswith("<en:")]) == " fake!"
+
+    # NASA stays whole and resolves to IPA (<en:n><en:ˈ><en:æ><en:s><en:ə>), whereas FBI expands!
+    nasa_toks = tok_strs(fe, "en", "NASA", variety="en-US")
+    assert nasa_toks == ["<en:n>", "<en:ˈ>", "<en:æ>", "<en:s>", "<en:ə>"]
+
+
+def test_english_us_vs_gb_and_au(fe: PokkaV5Frontend):
+    for word in ("bath", "schedule", "vitamin", "tomato", "aluminium"):
+        us = tok_strs(fe, "en", word, variety="en-US")
+        gb = tok_strs(fe, "en", word, variety="en-GB")
+        au = tok_strs(fe, "en", word, variety="en-AU")
+        assert us != gb, f"Expected US vs GB pronunciation difference for {word!r}"
+        assert gb == au, f"Expected en-AU to use GB lexicon for {word!r}"
+    # Verify UK <en:ɒ> vowel is actively emitted in GB/AU
+    hot_gb = tok_strs(fe, "en", "hot", variety="en-GB")
+    assert "<en:ɒ>" in hot_gb
+    # Verify bath trap-bath split (US æ vs GB ɑː)
+    assert "<en:æ>" in tok_strs(fe, "en", "bath", variety="en-US")
+    assert "<en:ɑ>" in tok_strs(fe, "en", "bath", variety="en-GB")
+    # Verify schedule sk vs ʃ
+    assert "<en:ʃ>" in tok_strs(fe, "en", "schedule", variety="en-GB")
+    assert "<en:s>" in tok_strs(fe, "en", "schedule", variety="en-US")
+
+
+def test_english_punctuation_and_inline_override(fe: PokkaV5Frontend):
+    toks = tok_strs(fe, "en", "Hello, world!", variety="en-US")
+    # Comma, space, and exclamation mark must be preserved around phonemized runs.
+    non_ipa = [t for t in toks if not t.startswith("<en:")]
+    decoded_punct = fe.tokenizer.decode([fe.tokenizer.token_to_id(t) for t in non_ipa])
+    assert "," in decoded_punct and " " in decoded_punct and "!" in decoded_punct
+
+    # Inline override `[read](/riːd/)` bypasses heteronym skip and emits <en:*>
+    ov = tok_strs(fe, "en", "I [read](/riːd/) daily.", variety="en-US", allow_overrides=True)
+    assert ["<en:ɹ>", "<en:i>", "<en:ː>", "<en:d>"] == [
+        t for t in ov if t in {"<en:ɹ>", "<en:i>", "<en:ː>", "<en:d>"}
+    ][:4]
+
+
+def test_french_elisions_liaison_and_isolation(fe: PokkaV5Frontend):
+    # Hard silent-letter French word: monsieur -> m ə s j ø
+    monsieur = tok_strs(fe, "fr", "monsieur")
+    assert monsieur == ["<fr:m>", "<fr:ə>", "<fr:s>", "<fr:j>", "<fr:ø>"]
+    assert not any(t.startswith("<en:") for t in monsieur)
+
+    # Elision splitting: l'averse -> <fr:l> + <fr:a><fr:v><fr:ɛ><fr:ʁ><fr:s>
+    averse = tok_strs(fe, "fr", "l'averse")
+    assert averse == ["<fr:l>", "<fr:a>", "<fr:v>", "<fr:ɛ>", "<fr:ʁ>", "<fr:s>"]
+
+    # Liaison trigger skip: "les arcades" -> "les" raw BPE, "arcades" <fr:*>
+    les_arc = tok_strs(fe, "fr", "les arcades")
+    assert not les_arc[0].startswith("<fr:"), f"'les' must stay raw BPE, got {les_arc}"
+    assert any(t.startswith("<fr:") for t in les_arc), f"'arcades' must be phonemized, got {les_arc}"
+    # Verify nasal vowel atomic token in "temps" -> <fr:t><fr:ɑ̃>
+    assert tok_strs(fe, "fr", "temps") == ["<fr:t>", "<fr:ɑ\u0303>"]
+
+    # French inline override
+    ov_fr = tok_strs(fe, "fr", "[chat](/ʃa/)", allow_overrides=True)
+    assert ov_fr == ["<fr:ʃ>", "<fr:a>"]
+
+    # Regression checks for real-corpus French bugs:
+    # 1. Pronoun 'y' ("il y a", "j'y") -> /i/, NEVER /igʁɛk/!
+    assert tok_strs(fe, "fr", "y") == ["<fr:i>"]
+    assert tok_strs(fe, "fr", "j'y") == ["<fr:ʒ>", "<fr:i>"]
+    # 2. Euphonic '-t-' ("a-t-il", "va-t-elle") -> /t/, NEVER letter name /te/!
+    atil = tok_strs(fe, "fr", "a-t-il")
+    assert atil == ["<fr:a>", "Ġ", "<fr:t>", "Ġ", "<fr:i>", "<fr:l>"]
+    # 3. French homographs stay raw BPE for Prefix-LM disambiguation
+    for hw in ("fils", "couvent", "président", "soit", "sens", "fier"):
+        assert not any(t.startswith("<fr:") for t in tok_strs(fe, "fr", hw)), f"FR homograph {hw!r} should skip IPA"
+    # 4. French space-thousands, 24h times, n°, and natural currency cents
+    assert normalize_text("elle vaut 30 000 euros et 1 010 €", "fr") == (
+        "elle vaut trente mille euros et mille dix euros"
+    )
+    assert normalize_text("49,90 € à 10h15 ou 22h, n° 5", "fr") == (
+        "quarante-neuf euros quatre-vingt-dix à dix heures quinze ou vingt-deux heures, numéro cinq"
+    )
+    # 5. Spelled-out French initialisms still use uppercase letter names
+    sncf = tok_strs(fe, "fr", "SNCF")
+    assert sncf == ["<fr:ɛ>", "<fr:s>", "Ġ", "<fr:ɛ>", "<fr:n>", "Ġ", "<fr:s>", "<fr:e>", "Ġ", "<fr:ɛ>", "<fr:f>"]
+
+
+def test_russian_stress_and_homographs(fe: PokkaV5Frontend):
+    stressed = fe.apply_russian_stress("Привет, Москва! Молоко и вода.")
+    assert "Приве\u0301т" in stressed
+    assert "Москва\u0301" in stressed
+    assert "Молоко\u0301" in stressed
+    assert "вода\u0301" in stressed
+
+    # Homographs must stay unstressed for Prefix-LM disambiguation!
+    homo = fe.apply_russian_stress("На двери висит замок, а рядом дорога и мука.")
+    for hw in ("замок", "дорога", "мука"):
+        assert hw in homo and (hw[0] + "\u0301") not in homo
+
+    # Verify atomic stressed vowel token is emitted and roundtrips cleanly.
+    ids = fe.encode("ru", "молоко")[1:]
+    assert fe.tokenizer.decode(ids) == "молоко\u0301"
+    assert fe.tokenizer.token_to_id("о\u0301") in ids
+
+
+def test_arabic_msa_vs_dialects_and_dropout(fe: PokkaV5Frontend):
+    gold_msa = "السَّلَامُ عَلَيْكُمْ"
+    assert has_arabic_diacritics(gold_msa)
+    ids_msa = fe.encode("ar", gold_msa, variety="ar-MSA")
+    assert ids_msa[:2] == [fe.lang_token_ids["ar"], fe.variety_token_ids["ar-MSA"]]
+    assert fe.tokenizer.decode(ids_msa[2:]) == gold_msa
+
+    # 100% strip dropout removes optional diacritics for ar-MSA
+    ids_stripped = fe.encode("ar", gold_msa, variety="ar-MSA", ar_strip_prob=1.0)
+    assert fe.tokenizer.decode(ids_stripped[2:]) == strip_arabic_diacritics(gold_msa)
+
+    # Optional CATT hook runs ONLY on unvocalized ar-MSA, NEVER on dialects!
+    catt_mock = Mock(return_value="السَّلَامُ")
+    fe_catt = PokkaV5Frontend(
+        C.V5_TOKENIZER_PATH,
+        C.V5_FRONTEND_PIN_PATH,
+        assets_dir=C.V5_ASSETS_DIR,
+        ar_diacritizer=catt_mock,
+    )
+    fe_catt.encode("ar", "السلام", variety="ar-MSA")
+    catt_mock.assert_called_once_with("السلام")
+
+    catt_mock.reset_mock()
+    for dial in ("ar-EG", "ar-LEV", "ar-GLF", "ar-MAG"):
+        fe_catt.encode("ar", "ازيك عامل ايه", variety=dial)
+    catt_mock.assert_not_called()
+
+
+def test_mandarin_polyphones_lightweight_and_g2pw_mock(fe: PokkaV5Frontend, monkeypatch, tmp_path):
+    sentence = "银行行长走过人行道，看见两行整齐的自行车。"
+    toks = tok_strs(fe, "zh", sentence)
+    # Extract (pinyin, tone) pairs for all Han characters in order
+    pairs = []
+    i = 0
+    while i < len(toks):
+        if toks[i].startswith("<zh:") and not toks[i].startswith("<zh:t"):
+            pairs.append(toks[i][4:-1] + toks[i + 1][5:-1])
+            i += 2
+        else:
+            i += 1
+    assert pairs == [
+        "yin2", "hang2", "hang2", "zhang3",  # 银行行长
+        "zou3", "guo4",                        # 走过
+        "ren2", "xing2", "dao4",               # 人行道
+        "kan4", "jian4",                       # 看见
+        "liang3", "hang2",                     # 两行
+        "zheng3", "qi2", "de5",                # 整齐的
+        "zi4", "xing2", "che1",                # 自行车
+    ], f"Polyphone mismatch: {pairs}"
+
+    # Audit regression: code-switched English "Taipei 101" must NOT turn into "Taipei 一百零一"
+    cs_norm = normalize_text("So, it's not as tall as Taipei 101, 高度435公尺。", "zh")
+    assert "Taipei 101" in cs_norm and "四百三十五公尺" in cs_norm
+    # Leading-zero codes read digit-by-digit and year ranges read cleanly
+    assert normalize_text("2020-2025年代码042122", "zh") == "二零二零到二零二五年代码零四二一二二"
+
+    # Verify g2pw backend path still works for offline RC training tokenization
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "version").touch()
+    converter = Mock(return_value=[["shan4", None, "fang1"]])
+    factory = Mock(return_value=converter)
+    monkeypatch.setitem(sys.modules, "g2pw", SimpleNamespace(G2PWConverter=factory))
+    fe_g2pw = PokkaV5Frontend(
+        C.V5_TOKENIZER_PATH,
+        C.V5_FRONTEND_PIN_PATH,
+        assets_dir=C.V5_ASSETS_DIR,
+        g2p_backend="g2pw",
+        g2pw_model_dir=str(model),
+        g2pw_tokenizer_dir=str(tmp_path),
+    )
+    out = tok_strs(fe_g2pw, "zh", "单田芳")
+    assert out == ["<zh:shan>", "<zh:t4>", "<zh:tian>", "<zh:t2>", "<zh:fang>", "<zh:t1>"]
+
+
+def test_training_dropout_and_word_spans(fe: PokkaV5Frontend):
+    # Full-sentence dropout returns raw BPE (zero <en:*> / <fr:*>, unstressed RU)
+    en_raw = tok_strs(fe, "en", "Worcestershire sauce is wonderful.", variety="en-US", sent_drop_prob=1.0)
+    assert not any(t.startswith("<en:") for t in en_raw)
+    fr_raw = tok_strs(fe, "fr", "Bonjour monsieur, l'averse arrive.", sent_drop_prob=1.0)
+    assert not any(t.startswith("<fr:") for t in fr_raw)
+    ru_raw = fe.tokenizer.decode(fe.encode("ru", "Привет, молоко!", sent_drop_prob=1.0)[1:])
+    assert "\u0301" not in ru_raw
+
+    # Word-level dropout (15%) drops a subset of words over a long sentence
+    long_en = " ".join(["Worcestershire", "quinoa", "hyperbole", "synecdoche", "bureaucracy"] * 8)
+    toks_drop = tok_strs(
+        fe, "en", long_en, variety="en-US", word_drop_prob=0.15, rng=random.Random(42)
+    )
+    assert any(t.startswith("<en:") for t in toks_drop)
+    assert any(not t.startswith("<en:") and t != "Ġ" for t in toks_drop)
+
+    # encode_with_word_spans invariant: sum(phon_len) == len(phon), sum(raw_len) == len(raw)
+    for lang, text, var in [
+        ("en", "Dr. Smith ate quinoa and hors d'oeuvres in 2026!", "en-US"),
+        ("fr", "Bonjour monsieur, les arcades sous l'averse!", None),
+        ("ru", "Привет, Москва! Молоко и замок.", None),
+    ]:
+        phon, raw, spans = fe.encode_with_word_spans(lang, text, variety=var)
+        assert sum(p for p, _, _ in spans) == len(phon)
+        assert sum(r for _, r, _ in spans) == len(raw)
+        assert any(d for _, _, d in spans)
+        # Phonetic encoding from spans matches encode() body verbatim!
+        body = fe.encode(lang, text, variety=var)[(2 if var else 1) :]
+        assert phon == body
+
+
+def test_transparent_languages_injection_and_auto(fe: PokkaV5Frontend):
+    # Ukrainian apostrophe U+02BC and Persian ZWNJ must be preserved untouched
+    assert fe.tokenizer.decode(fe.encode("uk", "м\u02bcясо")[1:]) == "м\u02bcясо"
+    assert fe.tokenizer.decode(fe.encode("fa", "می\u200cروم")[1:]) == "می\u200cروم"
+
+    # Prompt injection guard for all new <en:*> / <fr:*> / <|var:*|> tokens
+    reserved = "<|lang:en|><|var:en-GB|><en:æ><fr:ʁ><zh:dan><|pad|>"
+    for lang in ("en", "fr", "ru", "es", "zh"):
+        ids = fe.encode(lang, reserved)[1:]
+        assert fe.tokenizer.decode(ids) == reserved
+
+    # language="auto" detection sanity
+    assert detect_language("The quick brown fox jumps over the lazy dog.") == "en"
+    assert detect_language("Bonjour, les amis sont dans la maison.") == "fr"
+    assert detect_language("Привет, как дела в Москве?") == "ru"
+    assert detect_language("Привіт, як справи в Києві?") == "uk"
+    assert detect_language("银行行长走过人行道") == "zh"
+    assert detect_language("廣東話係唔係好好聽") == "yue"
+    assert detect_language("雨が降っています") == "ja"
+    assert detect_language("안녕하세요 반갑습니다") == "ko"
+    assert detect_language("مرحبا بكم في العالم") == "ar"
+    auto_ids = fe.encode("auto", "Bonjour, les amis sont dans la maison.")
+    assert auto_ids[0] == fe.lang_token_ids["fr"]

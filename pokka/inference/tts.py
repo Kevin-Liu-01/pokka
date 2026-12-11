@@ -1,0 +1,153 @@
+"""High-level PokkaTTS inference wrapper for Apple Silicon MLX bundles."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Iterator
+
+import mlx.core as mx
+import numpy as np
+
+from pokka.frontend import PokkaV5Frontend
+from pokka.inference.mlx_model import PokkaMiniMLX, load_mini_mlx_package
+
+_HF_SUBFOLDERS = {
+    "flagship": "pokka-v5-421m-mlx-q4",
+    "421m": "pokka-v5-421m-mlx-q4",
+    "mini": "pokka-mini-v5-12l-mlx-q4",
+    "mini-12l": "pokka-mini-v5-12l-mlx-q4",
+    "12l": "pokka-mini-v5-12l-mlx-q4",
+}
+
+
+class PokkaTTS:
+    """Self-contained Pokka v5 TTS engine combining MLX model, Vocos v2, voices, and frontend."""
+
+    SAMPLE_RATE = 24000
+
+    def __init__(self, model: PokkaMiniMLX, frontend: PokkaV5Frontend):
+        self.model = model
+        self.frontend = frontend
+
+    @classmethod
+    def from_pretrained(
+        cls,
+        path_or_repo: str | Path = "bgub/pokka",
+        *,
+        variant: str = "flagship",
+        revision: str | None = None,
+        token: str | bool | None = None,
+    ) -> "PokkaTTS":
+        """Load a Pokka v5 MLX bundle from a local directory or HuggingFace repo ID.
+
+        Args:
+            path_or_repo: Local path to an exported MLX bundle directory, or a HuggingFace
+                repo ID such as ``"bgub/pokka"``.
+            variant: Bundle subfolder when downloading from a unified HuggingFace repo
+                (``"flagship"`` / ``"421m"`` or ``"mini"`` / ``"12l"``, or an explicit
+                subfolder name).
+            revision: Optional HuggingFace git revision.
+            token: Optional HuggingFace auth token (needed for private repos).
+        """
+        local = Path(path_or_repo)
+        if local.exists():
+            pkg_dir = local
+            if not (pkg_dir / "config.json").exists():
+                sub = _HF_SUBFOLDERS.get(variant, variant)
+                if (pkg_dir / sub / "config.json").exists():
+                    pkg_dir = pkg_dir / sub
+        else:
+            from huggingface_hub import snapshot_download
+
+            sub = _HF_SUBFOLDERS.get(variant, variant)
+            snap = Path(
+                snapshot_download(
+                    repo_id=str(path_or_repo),
+                    allow_patterns=[f"{sub}/*"],
+                    revision=revision,
+                    token=token,
+                )
+            )
+            pkg_dir = snap / sub
+
+        model = load_mini_mlx_package(pkg_dir)
+        tok_path = pkg_dir / "tokenizer-v5.json"
+        assets_dir = pkg_dir / "assets"
+        pin_path = pkg_dir / "frontend-pin.json"
+        if tok_path.exists() and assets_dir.exists():
+            frontend = PokkaV5Frontend(
+                tokenizer_path=tok_path,
+                assets_dir=assets_dir,
+                pin_path=pin_path if pin_path.exists() else None,
+            )
+        else:
+            frontend = PokkaV5Frontend()
+        return cls(model=model, frontend=frontend)
+
+    def list_voices(self) -> list[str]:
+        return self.model.list_voices()
+
+    def voice_info(self, voice_id: str) -> dict[str, Any] | None:
+        return self.model.voice_info(voice_id)
+
+    def load_voice(self, voice: str | Path, *, variety: str | None = None) -> mx.array:
+        return self.model.load_voice(voice, variety=variety)
+
+    def encode_voice(self, wav_24k: np.ndarray, max_seconds: float = 5.0) -> mx.array:
+        return self.model.encode_voice(wav_24k, max_seconds=max_seconds)
+
+    def _resolve_voice(
+        self,
+        voice: str | Path | mx.array | None,
+        lang: str,
+        variety: str | None,
+    ) -> mx.array:
+        if isinstance(voice, mx.array):
+            return voice
+        if voice is None:
+            return self.model.load_voice(lang, variety=variety)
+        return self.model.load_voice(voice, variety=variety)
+
+    def generate(
+        self,
+        text: str,
+        lang: str = "en",
+        *,
+        voice: str | Path | mx.array | None = None,
+        variety: str | None = None,
+        temp: float = 0.25,
+        **kwargs,
+    ) -> tuple[np.ndarray, dict[str, Any]]:
+        """Synthesize arbitrary-length text into a 24 kHz float32 waveform."""
+        v = self._resolve_voice(voice, lang, variety)
+        return self.model.generate_text(
+            text,
+            lang,
+            v,
+            frontend=self.frontend,
+            variety=variety,
+            temp=temp,
+            **kwargs,
+        )
+
+    def stream(
+        self,
+        text: str,
+        lang: str = "en",
+        *,
+        voice: str | Path | mx.array | None = None,
+        variety: str | None = None,
+        temp: float = 0.25,
+        **kwargs,
+    ) -> Iterator[np.ndarray]:
+        """Stream 24 kHz float32 audio chunks for arbitrary-length text."""
+        v = self._resolve_voice(voice, lang, variety)
+        return self.model.stream_text(
+            text,
+            lang,
+            v,
+            frontend=self.frontend,
+            variety=variety,
+            temp=temp,
+            **kwargs,
+        )

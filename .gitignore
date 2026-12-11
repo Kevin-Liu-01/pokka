@@ -1,15 +1,36 @@
 .DS_Store
 .venv/
+.venv-*/
+.pytest_cache/
+.ruff_cache/
 __pycache__/
 *.py[cod]
 .env
 .env.*
 !.env.example
-external/
-data/
-runs/
-checkpoints/
-outputs/
+
+# Local weights, datasets, training runs, and sub-repos (root-anchored)
+/external/
+/vendor/
+/data/
+/runs/
+/checkpoints/
+/outputs/
+/weights/
 *.pt
 *.pth
 *.safetensors
+
+# Local research archives & legacy scripts (kept on disk, excluded from Git)
+/archive/
+/research/
+/rc/
+/configs/
+/scripts/
+/requirements-mac.lock.txt
+/uv.lock
+
+# Python packaging artifacts
+*.egg-info/
+/build/
+/dist/
