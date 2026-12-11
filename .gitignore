@@ -34,3 +34,9 @@ __pycache__/
 *.egg-info/
 /build/
 /dist/
+
+# Rust & WASM build outputs
+/rust/target/
+/rust/pokka-wasm/web/pkg/
+/rust/pokka-wasm/web/bundle
+/rust/pokka-wasm/pkg-node/

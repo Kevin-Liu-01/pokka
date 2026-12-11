@@ -1,0 +1,19 @@
+[package]
+name = "pokka-wasm"
+version = "0.5.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["webgpu"]
+webgpu = ["pokka-core/wgpu-web", "dep:wasm-bindgen-futures"]
+
+[dependencies]
+pokka-core = { path = "../pokka-core", default-features = false }
+wasm-bindgen = "=0.2.129"
+wasm-bindgen-futures = { version = "0.4", optional = true }
+js-sys = "0.3"
+serde_json = "1"

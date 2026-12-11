@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Pokka-Mini v5 — In-Browser Streaming TTS (WASM SIMD128 + WebGPU)</title>
+<style>
+  :root {
+    --bg: #0b0d12; --card: #131722; --border: #242b3d; --fg: #eef2ff; --muted: #8b95b0;
+    --accent: #3b82f6; --good: #22c55e; --warn: #f59e0b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 28px 16px; background: var(--bg); color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    display: flex; justify-content: center;
+  }
+  .app { width: 100%; max-width: 740px; display: flex; flex-direction: column; gap: 16px; }
+  h1 { margin: 0; font-size: 22px; letter-spacing: -0.02em; }
+  .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  label { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+  select, input, textarea, button {
+    background: #0d111a; color: var(--fg); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px; font: inherit; font-size: 13px;
+  }
+  textarea { width: 100%; min-height: 96px; resize: vertical; line-height: 1.5; }
+  button {
+    background: var(--accent); border: none; font-weight: 600; cursor: pointer; padding: 9px 16px;
+  }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.secondary { background: #1e2638; border: 1px solid var(--border); }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+    border-radius: 999px; font-size: 11.5px; font-weight: 600;
+    background: rgba(59,130,246,0.14); color: #93c5fd;
+  }
+  .pill.good { background: rgba(34,197,94,0.14); color: #86efac; }
+  .stats {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 12px;
+  }
+  .stat { background: #0d111a; border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+  .stat-k { font-size: 11px; color: var(--muted); }
+  .stat-v { font-size: 17px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .prog-bar { height: 6px; background: #1e2638; border-radius: 99px; overflow: hidden; margin-top: 8px; }
+  .prog-fill { height: 100%; width: 0%; background: var(--accent); transition: width 0.15s; }
+  .log { font-family: ui-monospace, monospace; font-size: 11.5px; color: var(--muted); white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div>
+    <h1>Pokka-Mini v5 — Local Browser TTS</h1>
+    <div class="sub">100% on-device in your browser · Zero servers · Pure Rust WASM SIMD128 + WebGPU</div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between;">
+      <div class="row">
+        <span id="badge-simd" class="pill">Checking WASM…</span>
+        <span id="badge-gpu" class="pill">Checking WebGPU…</span>
+      </div>
+      <div class="row">
+        <label style="flex-direction:row;align-items:center;gap:6px;">
+          Bundle URL
+          <input id="bundle-url" value="./bundle" style="width:150px;" />
+        </label>
+        <button id="btn-load">Load Model (~103 MB)</button>
+      </div>
+    </div>
+    <div class="prog-bar"><div id="prog" class="prog-fill"></div></div>
+    <div id="status" class="log" style="margin-top:8px;">Ready. Click "Load Model" to fetch weights into browser memory.</div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="margin-bottom:10px;">
+      <label>Language
+        <select id="lang">
+          <option value="en" selected>English (en)</option>
+          <option value="fr">French (fr)</option>
+          <option value="de">German (de)</option>
+          <option value="es">Spanish (es)</option>
+          <option value="it">Italian (it)</option>
+          <option value="pt">Portuguese (pt)</option>
+          <option value="ru">Russian (ru)</option>
+          <option value="ko">Korean (ko)</option>
+        </select>
+      </label>
+      <label>Voice Preset
+        <select id="voice">
+          <option value="en-us-f" selected>en-us-f (US Female)</option>
+          <option value="en-us-m">en-us-m (US Male)</option>
+          <option value="en-gb-m">en-gb-m (UK Male)</option>
+          <option value="en-gb-f">en-gb-f (UK Female)</option>
+          <option value="fr">fr (French)</option>
+          <option value="de">de (German)</option>
+          <option value="es">es (Spanish)</option>
+        </select>
+      </label>
+      <label>Backend
+        <select id="backend">
+          <option value="webgpu">WebGPU (GPU)</option>
+          <option value="cpu">WASM SIMD128 (CPU)</option>
+        </select>
+      </label>
+      <label>Temp
+        <input id="temp" type="number" value="0.25" step="0.05" min="0" max="1" style="width:72px;" />
+      </label>
+    </div>
+
+    <textarea id="text">Good morning! Your meeting with Dr. Chen starts at 9:00, and the total estimate is $1,482.50. Running locally in WebAssembly and WebGPU means your voice never leaves this device.</textarea>
+
+    <div class="row" style="margin-top:10px;">
+      <button id="btn-speak" disabled>Stream Audio</button>
+      <button id="btn-stop" class="secondary" disabled>Stop</button>
+      <button id="btn-dl" class="secondary" disabled>Download WAV</button>
+    </div>
+
+    <div class="stats">
+      <div class="stat"><div class="stat-k">TTFA</div><div id="st-ttfa" class="stat-v">—</div></div>
+      <div class="stat"><div class="stat-k">Speed</div><div id="st-xrt" class="stat-v">—</div></div>
+      <div class="stat"><div class="stat-k">Audio Length</div><div id="st-dur" class="stat-v">—</div></div>
+      <div class="stat"><div class="stat-k">Backend</div><div id="st-be" class="stat-v">—</div></div>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+import init, { PokkaWasm, has_simd128, pokka_version } from "./pkg/pokka_wasm.js";
+
+const $ = (id) => document.getElementById(id);
+let engine = null;
+let audioCtx = null;
+let playerNode = null;
+let lastPcm = null;
+
+async function fetchWithProgress(url, onProgress) {
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error(`HTTP ${resp.status} fetching ${url}`);
+  const total = Number(resp.headers.get("content-length") || 0);
+  const reader = resp.body.getReader();
+  const chunks = [];
+  let loaded = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    loaded += value.byteLength;
+    if (total > 0) onProgress(loaded / total, loaded, total);
+  }
+  const out = new Uint8Array(loaded);
+  let off = 0;
+  for (const c of chunks) { out.set(c, off); off += c.byteLength; }
+  return out;
+}
+
+async function ensureAudio() {
+  if (!audioCtx) {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    await audioCtx.audioWorklet.addModule("./pcm-player-worklet.js");
+    playerNode = new AudioWorkletNode(audioCtx, "pokka-pcm-player", {
+      processorOptions: { srcRate: 24000 },
+    });
+    playerNode.connect(audioCtx.destination);
+  }
+  if (audioCtx.state === "suspended") await audioCtx.resume();
+}
+
+function encodeWav(pcm, sr = 24000) {
+  const buf = new ArrayBuffer(44 + pcm.length * 2);
+  const v = new DataView(buf);
+  const wStr = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  wStr(0, "RIFF"); v.setUint32(4, 36 + pcm.length * 2, true); wStr(8, "WAVE");
+  wStr(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  wStr(36, "data"); v.setUint32(40, pcm.length * 2, true);
+  let off = 44;
+  for (let i = 0; i < pcm.length; i++, off += 2) {
+    const s = Math.max(-1, Math.min(1, pcm[i]));
+    v.setInt16(off, Math.round(s * 32767), true);
+  }
+  return new Blob([buf], { type: "audio/wav" });
+}
+
+await init();
+$("badge-simd").textContent = has_simd128() ? `WASM SIMD128 · v${pokka_version()}` : `WASM Scalar · v${pokka_version()}`;
+if (has_simd128()) $("badge-simd").classList.add("good");
+$("badge-gpu").textContent = navigator.gpu ? "WebGPU Available" : "WebGPU Unavailable (CPU fallback)";
+if (navigator.gpu) $("badge-gpu").classList.add("good");
+else $("backend").value = "cpu";
+
+$("btn-load").onclick = async () => {
+  $("btn-load").disabled = true;
+  const base = $("bundle-url").value.replace(/\/$/, "");
+  try {
+    $("status").textContent = "Fetching config, tokenizer, and weights...";
+    const [cfgTxt, tokTxt, modelBytes] = await Promise.all([
+      fetch(`${base}/config.json`).then((r) => r.text()),
+      fetch(`${base}/tokenizer-v5.json`).then((r) => r.text()),
+      fetchWithProgress(`${base}/model.safetensors`, (p, got, tot) => {
+        $("prog").style.width = `${(p * 100).toFixed(1)}%`;
+        $("status").textContent = `Downloading model.safetensors: ${(got / 1e6).toFixed(1)} / ${(tot / 1e6).toFixed(1)} MB`;
+      }),
+    ]);
+
+    $("status").textContent = "Parsing weights into WASM memory...";
+    const t0 = performance.now();
+    engine = new PokkaWasm(cfgTxt, modelBytes, tokTxt);
+
+    // Load EN/FR dicts & voices in parallel
+    const voiceIds = ["en-us-f", "en-us-m", "en-gb-m", "en-gb-f", "fr", "de", "es"];
+    const loads = [
+      fetch(`${base}/assets/en_us.json.gz`).then((r) => r.ok ? r.arrayBuffer() : null).then((b) => b && engine.load_en_us_dict(new Uint8Array(b))),
+      fetch(`${base}/assets/en_gb.json.gz`).then((r) => r.ok ? r.arrayBuffer() : null).then((b) => b && engine.load_en_gb_dict(new Uint8Array(b))),
+      fetch(`${base}/assets/fr_ipa.json.gz`).then((r) => r.ok ? r.arrayBuffer() : null).then((b) => b && engine.load_fr_dict(new Uint8Array(b))),
+      ...voiceIds.map((id) =>
+        fetch(`${base}/voices/presets/${id}.safetensors`)
+          .then((r) => r.ok ? r.arrayBuffer() : null)
+          .then((b) => b && engine.add_voice(id, new Uint8Array(b)))
+      ),
+    ];
+    await Promise.all(loads);
+
+    let gpuNote = "CPU WASM SIMD128 ready";
+    if (navigator.gpu) {
+      try {
+        $("status").textContent = "Initializing WebGPU pipelines...";
+        const adapter = await engine.init_webgpu();
+        gpuNote = `WebGPU ready: ${adapter}`;
+        $("badge-gpu").textContent = `WebGPU: ${adapter}`;
+      } catch (e) {
+        gpuNote = `WebGPU init failed (${e}); using WASM SIMD128`;
+        $("backend").value = "cpu";
+      }
+    }
+    $("prog").style.width = "100%";
+    $("status").textContent = `Loaded in ${((performance.now() - t0) / 1000).toFixed(2)}s · ${gpuNote}`;
+    $("btn-speak").disabled = false;
+    $("btn-stop").disabled = false;
+  } catch (err) {
+    $("status").textContent = `Error: ${err}`;
+    $("btn-load").disabled = false;
+  }
+};
+
+$("btn-stop").onclick = () => {
+  if (playerNode) playerNode.port.postMessage("clear");
+};
+
+$("btn-dl").onclick = () => {
+  if (!lastPcm) return;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(encodeWav(lastPcm, 24000));
+  a.download = "pokka-browser.wav";
+  a.click();
+};
+
+$("btn-speak").onclick = async () => {
+  if (!engine) return;
+  await ensureAudio();
+  playerNode.port.postMessage("clear");
+  $("btn-speak").disabled = true;
+
+  const text = $("text").value;
+  const lang = $("lang").value;
+  const voice = $("voice").value;
+  const variety = lang === "en" ? (voice.startsWith("en-gb") ? "en-GB" : "en-US") : undefined;
+  const temp = Number($("temp").value);
+  const useGpu = $("backend").value === "webgpu" && engine.has_webgpu();
+
+  const t0 = performance.now();
+  let ttfa = null;
+  const allChunks = [];
+  const onChunk = (pcm) => {
+    if (ttfa === null && pcm.length > 0) {
+      ttfa = performance.now() - t0;
+      $("st-ttfa").textContent = `${ttfa.toFixed(0)} ms`;
+    }
+    allChunks.push(new Float32Array(pcm));
+    playerNode.port.postMessage(pcm);
+  };
+
+  try {
+    const resJson = useGpu
+      ? await engine.stream_text_gpu(text, lang, voice, variety, temp, 4, 470, onChunk)
+      : engine.stream_text_cpu(text, lang, voice, variety, temp, 4, 470, onChunk);
+    const elapsed = (performance.now() - t0) / 1000;
+    const totalLen = allChunks.reduce((s, c) => s + c.length, 0);
+    lastPcm = new Float32Array(totalLen);
+    let off = 0;
+    for (const c of allChunks) { lastPcm.set(c, off); off += c.length; }
+    const dur = totalLen / 24000;
+    $("st-dur").textContent = `${dur.toFixed(2)} s`;
+    $("st-xrt").textContent = `${(dur / elapsed).toFixed(2)}× RT`;
+    $("st-be").textContent = useGpu ? "WebGPU" : "WASM SIMD";
+    $("btn-dl").disabled = false;
+    $("status").textContent = `Done (${resJson}) in ${(elapsed * 1000).toFixed(0)} ms`;
+  } catch (err) {
+    $("status").textContent = `Synthesis error: ${err}`;
+  } finally {
+    $("btn-speak").disabled = false;
+  }
+};
+</script>
+</body>
+</html>

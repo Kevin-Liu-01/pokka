@@ -1,0 +1,13 @@
+[package]
+name = "pokka-cli"
+version = "0.5.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[features]
+default = ["wgpu-gpu"]
+wgpu-gpu = ["pokka-core/wgpu-gpu"]
+
+[dependencies]
+pokka-core = { path = "../pokka-core" }
+serde_json = "1"
