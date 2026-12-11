@@ -923,30 +923,120 @@ pub fn normalize_text(text: &str, lang: &str) -> String {
     normalize_english(&cleaned)
 }
 
+const EN_INITIALISMS: &[&str] = &[
+    "AI", "API", "ATM", "AWS", "BBC", "BGP", "BPM", "BYU", "CBS", "CD", "CDC", "CEO", "CFO",
+    "CIA", "CLI", "CNN", "COO", "CPU", "CSS", "CST", "CTO", "CVS", "DC", "DDP", "DIY", "DMV",
+    "DNA", "DNS", "DOJ", "DOT", "DVD", "ECG", "EEG", "EKG", "EMA", "EMT", "EPA", "ESPN", "EST",
+    "ETA", "EU", "FAA", "FAQ", "FBI", "FCC", "FDA", "FDIC", "FM", "FPS", "FTC", "FYI", "GCP",
+    "GDP", "GMT", "GOP", "GPS", "GPU", "GUI", "HBO", "HD", "HDD", "HIV", "HMO", "HR", "HTML",
+    "HTTP", "HTTPS", "IBM", "ICU", "ID", "IMF", "IPO", "IQ", "IRA", "IRS", "ISP", "JFK", "KGB",
+    "KPI", "KPH", "LCD", "LED", "LGBT", "LLC", "LLM", "LP", "MBA", "MD", "MIT", "ML", "MLB",
+    "MLS", "MPH", "MRI", "MST", "MTV", "NAACP", "NBA", "NBC", "NCAA", "NFL", "NGO", "NHL",
+    "NIH", "NLP", "NPR", "NSA", "NSF", "NY", "NYC", "NYPD", "NYU", "PBS", "PC", "PCM", "PDF",
+    "PGA", "PHD", "PHP", "POW", "PR", "PST", "PTSD", "PVC", "RGB", "RNA", "ROI", "RPM", "RSVP",
+    "RTX", "RV", "SDK", "SEC", "SF", "SMS", "SQL", "SSD", "SSH", "SSL", "SUV", "TBA", "TBD",
+    "TCP", "TLS", "TMI", "TSA", "TTS", "TV", "UCLA", "UDP", "UFO", "UK", "UN", "UPS", "URL",
+    "US", "USA", "USB", "USDA", "USPS", "UTC", "UV", "VA", "VC", "VCR", "VHS", "VIP", "VPN",
+    "VS", "WHO", "WTO", "WWII", "XML",
+];
+
+fn parse_ampm(tok: &str) -> Option<(&'static str, &str)> {
+    let trimmed = tok.trim_end_matches(|c: char| matches!(c, ',' | '!' | '?' | ';' | ':' | ')'));
+    let trail = &tok[trimmed.len()..];
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "am" | "a.m." | "a.m" => Some(("A M", trail)),
+        "pm" | "p.m." | "p.m" => Some(("P M", trail)),
+        "am." => Some(("A M.", trail)),
+        "pm." => Some(("P M.", trail)),
+        _ => None,
+    }
+}
+
+fn expand_clock_time(core: &str, ampm: Option<&str>) -> Option<String> {
+    let (h_s, m_s) = core.split_once(':')?;
+    if h_s.is_empty()
+        || h_s.len() > 2
+        || m_s.len() != 2
+        || !h_s.chars().all(|c| c.is_ascii_digit())
+        || !m_s.chars().all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let hh: i64 = h_s.parse().ok()?;
+    let mm: i64 = m_s.parse().ok()?;
+    if hh > 23 || mm > 59 {
+        return None;
+    }
+    let h_words = en_int_to_words(hh);
+    let base = if mm == 0 {
+        if ampm.is_some() {
+            h_words
+        } else {
+            format!("{h_words} o'clock")
+        }
+    } else if mm < 10 {
+        format!("{h_words} oh {}", en_int_to_words(mm))
+    } else {
+        format!("{h_words} {}", en_int_to_words(mm))
+    };
+    Some(match ampm {
+        Some(ap) => format!("{base} {ap}"),
+        None => base,
+    })
+}
+
+fn expand_initialism_part(part: &str) -> String {
+    if EN_INITIALISMS.contains(&part) {
+        let mut s = String::with_capacity(part.len() * 2);
+        for (i, ch) in part.chars().enumerate() {
+            if i > 0 {
+                s.push(' ');
+            }
+            s.push(ch);
+        }
+        return s;
+    }
+    part.to_string()
+}
+
 fn normalize_english(s: &str) -> String {
-    // Expand common titles & abbreviations and numeric tokens cleanly
-    let mut out = Vec::new();
-    for raw_tok in s.split_whitespace() {
-        // Common title abbreviations (case-sensitive / standard)
+    let raw_toks: Vec<&str> = s.split_whitespace().collect();
+    let mut out = Vec::with_capacity(raw_toks.len());
+    let mut i = 0;
+
+    while i < raw_toks.len() {
+        let raw_tok = raw_toks[i];
+        // Common title & standard abbreviations
         let expanded = match raw_tok {
             "Dr." => Some("Doctor".to_string()),
             "Mr." => Some("Mister".to_string()),
             "Mrs." => Some("Missus".to_string()),
             "Ms." => Some("Miz".to_string()),
             "Prof." => Some("Professor".to_string()),
+            "Rev." => Some("Reverend".to_string()),
+            "Gen." => Some("General".to_string()),
+            "Col." => Some("Colonel".to_string()),
+            "Capt." => Some("Captain".to_string()),
             "St." => Some("Saint".to_string()),
+            "Jr." => Some("Junior".to_string()),
+            "Sr." => Some("Senior".to_string()),
             "vs." | "Vs." => Some("versus".to_string()),
             "etc." => Some("et cetera".to_string()),
             "e.g." => Some("for example".to_string()),
             "i.e." => Some("that is".to_string()),
+            "Ph.D." => Some("P H D".to_string()),
             _ => None,
         };
         if let Some(e) = expanded {
             out.push(e);
+            i += 1;
             continue;
         }
-        // Strip trailing punctuation for numeric inspection
-        let trimmed = raw_tok.trim_end_matches(|c: char| matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | ')'));
+
+        // Split leading/trailing punctuation
+        let trimmed = raw_tok
+            .trim_end_matches(|c: char| matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | ')'));
         let trail = &raw_tok[trimmed.len()..];
         let lead_len = trimmed
             .bytes()
@@ -955,11 +1045,99 @@ fn normalize_english(s: &str) -> String {
         let lead = &trimmed[..lead_len];
         let core = &trimmed[lead_len..];
 
+        // 1. Clock time with optional following AM/PM token (e.g. "9:00", "9:00 AM", "3:15 a.m.")
+        if core.contains(':') {
+            // Check inline AM/PM suffix like "9:00AM" or "2:30pm"
+            let (time_core, inline_ap) = {
+                let lc = core.to_ascii_lowercase();
+                if lc.ends_with("am") {
+                    (&core[..core.len() - 2], Some("A M"))
+                } else if lc.ends_with("pm") {
+                    (&core[..core.len() - 2], Some("P M"))
+                } else {
+                    (core, None)
+                }
+            };
+            if inline_ap.is_some() {
+                if let Some(t) = expand_clock_time(time_core, inline_ap) {
+                    out.push(format!("{lead}{t}{trail}"));
+                    i += 1;
+                    continue;
+                }
+            }
+            if trail.is_empty() && i + 1 < raw_toks.len() {
+                if let Some((ap, ap_trail)) = parse_ampm(raw_toks[i + 1]) {
+                    if let Some(t) = expand_clock_time(core, Some(ap)) {
+                        out.push(format!("{lead}{t}{ap_trail}"));
+                        i += 2;
+                        continue;
+                    }
+                }
+            }
+            if let Some(t) = expand_clock_time(core, None) {
+                out.push(format!("{lead}{t}{trail}"));
+                i += 1;
+                continue;
+            }
+        }
+
+        // 2. Standalone hour + AM/PM (e.g. "9 AM", "3 p.m.")
+        if trail.is_empty()
+            && !core.is_empty()
+            && core.len() <= 2
+            && core.chars().all(|c| c.is_ascii_digit())
+            && i + 1 < raw_toks.len()
+        {
+            if let Ok(hh) = core.parse::<i64>() {
+                if (1..=12).contains(&hh) {
+                    if let Some((ap, ap_trail)) = parse_ampm(raw_toks[i + 1]) {
+                        out.push(format!("{lead}{} {ap}{ap_trail}", en_int_to_words(hh)));
+                        i += 2;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // 3. Numeric hyphen range (e.g. "10-15")
+        if let Some((a, b)) = core.split_once('-') {
+            if !a.is_empty()
+                && !b.is_empty()
+                && a.chars().all(|c| c.is_ascii_digit())
+                && b.chars().all(|c| c.is_ascii_digit())
+            {
+                if let (Some(wa), Some(wb)) = (expand_plain_number(a), expand_plain_number(b)) {
+                    out.push(format!("{lead}{wa}-{wb}{trail}"));
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+
+        // 4. Numbers, currency, percents, ordinals, units
         if let Some(num_w) = expand_en_number_token(core) {
             out.push(format!("{lead}{num_w}{trail}"));
-        } else {
-            out.push(raw_tok.to_string());
+            i += 1;
+            continue;
         }
+
+        // 5. Initialisms (including slash-joined like "CPU/GPU")
+        if core.contains('/') {
+            let parts: Vec<String> = core.split('/').map(expand_initialism_part).collect();
+            let joined = parts.join("/");
+            if joined != core {
+                out.push(format!("{lead}{joined}{trail}"));
+                i += 1;
+                continue;
+            }
+        } else if EN_INITIALISMS.contains(&core) {
+            out.push(format!("{lead}{}{trail}", expand_initialism_part(core)));
+            i += 1;
+            continue;
+        }
+
+        out.push(raw_tok.to_string());
+        i += 1;
     }
     out.join(" ")
 }
@@ -968,23 +1146,34 @@ fn expand_en_number_token(core: &str) -> Option<String> {
     if core.is_empty() {
         return None;
     }
-    // Currency: $1,482.50
-    if let Some(rest) = core.strip_prefix('$') {
+    // Currency: $, €, £, ¥
+    let cur_info = if let Some(r) = core.strip_prefix('$') {
+        Some((r, "dollar", "dollars", "cent", "cents"))
+    } else if let Some(r) = core.strip_prefix('€') {
+        Some((r, "euro", "euros", "cent", "cents"))
+    } else if let Some(r) = core.strip_prefix('£') {
+        Some((r, "pound", "pounds", "penny", "pence"))
+    } else if let Some(r) = core.strip_prefix('¥') {
+        Some((r, "yen", "yen", "", ""))
+    } else {
+        None
+    };
+    if let Some((rest, sing, plur, sub_s, sub_p)) = cur_info {
         let clean = rest.replace(',', "");
         if let Some((d, c)) = clean.split_once('.') {
             if let (Ok(dollars), Ok(cents)) = (d.parse::<i64>(), c.parse::<i64>()) {
                 let dw = en_int_to_words(dollars);
-                let d_unit = if dollars == 1 { "dollar" } else { "dollars" };
-                if cents == 0 {
+                let d_unit = if dollars == 1 { sing } else { plur };
+                if cents == 0 || sub_p.is_empty() {
                     return Some(format!("{dw} {d_unit}"));
                 }
                 let cw = en_int_to_words(cents);
-                let c_unit = if cents == 1 { "cent" } else { "cents" };
+                let c_unit = if cents == 1 { sub_s } else { sub_p };
                 return Some(format!("{dw} {d_unit} and {cw} {c_unit}"));
             }
         } else if let Ok(dollars) = clean.parse::<i64>() {
             let dw = en_int_to_words(dollars);
-            let d_unit = if dollars == 1 { "dollar" } else { "dollars" };
+            let d_unit = if dollars == 1 { sing } else { plur };
             return Some(format!("{dw} {d_unit}"));
         }
     }
@@ -992,6 +1181,33 @@ fn expand_en_number_token(core: &str) -> Option<String> {
     if let Some(rest) = core.strip_suffix('%') {
         if let Some(w) = expand_plain_number(rest) {
             return Some(format!("{w} percent"));
+        }
+    }
+    // Common numeric + unit suffixes (ms, MB, GB, KB, km, kg, kHz, MHz, GHz, Hz, dB, mph)
+    for (suf, sing, plur) in [
+        ("mph", "mile per hour", "miles per hour"),
+        ("kHz", "kilohertz", "kilohertz"),
+        ("MHz", "megahertz", "megahertz"),
+        ("GHz", "gigahertz", "gigahertz"),
+        ("Hz", "hertz", "hertz"),
+        ("KB", "kilobyte", "kilobytes"),
+        ("MB", "megabyte", "megabytes"),
+        ("GB", "gigabyte", "gigabytes"),
+        ("TB", "terabyte", "terabytes"),
+        ("ms", "millisecond", "milliseconds"),
+        ("km", "kilometer", "kilometers"),
+        ("cm", "centimeter", "centimeters"),
+        ("mm", "millimeter", "millimeters"),
+        ("kg", "kilogram", "kilograms"),
+        ("dB", "decibel", "decibels"),
+        ("°C", "degree Celsius", "degrees Celsius"),
+        ("°F", "degree Fahrenheit", "degrees Fahrenheit"),
+    ] {
+        if let Some(rest) = core.strip_suffix(suf) {
+            if let Some(w) = expand_plain_number(rest) {
+                let u = if rest == "1" { sing } else { plur };
+                return Some(format!("{w} {u}"));
+            }
         }
     }
     // Ordinals: 1st, 2nd, 3rd, 4th...
