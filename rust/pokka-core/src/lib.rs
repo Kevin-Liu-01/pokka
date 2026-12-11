@@ -2,6 +2,7 @@ pub mod config;
 pub mod flow;
 pub mod frontend;
 pub mod model;
+pub mod normalizer;
 pub mod ops;
 pub mod safetensors;
 pub mod transformer;

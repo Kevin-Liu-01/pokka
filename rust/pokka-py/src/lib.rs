@@ -47,6 +47,15 @@ impl PyPokkaEngine {
     }
 
     #[pyo3(signature = (text, lang = "en", variety = None))]
+    fn normalize(&self, text: &str, lang: &str, variety: Option<&str>) -> PyResult<String> {
+        let fe = self
+            .frontend
+            .as_ref()
+            .ok_or_else(|| PyRuntimeError::new_err("Frontend not loaded"))?;
+        Ok(fe.normalize(lang, text, variety))
+    }
+
+    #[pyo3(signature = (text, lang = "en", variety = None))]
     fn encode(&self, text: &str, lang: &str, variety: Option<&str>) -> PyResult<Vec<u32>> {
         let fe = self
             .frontend

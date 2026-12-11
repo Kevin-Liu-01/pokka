@@ -595,6 +595,36 @@ impl PokkaFrontend {
                 return None;
             }
         }
+        // Hyphenated French compounds (e.g., trente-sept, quatre-vingts, peut-être, a-t-il)
+        if low.contains('-') {
+            let parts: Vec<&str> = low.split('-').collect();
+            if parts.iter().all(|p| !p.is_empty())
+                && !parts.iter().any(|p| self.fr_skip_set.contains(p))
+            {
+                let mut sub: Vec<Vec<String>> = Vec::with_capacity(parts.len());
+                for (idx, &p) in parts.iter().enumerate() {
+                    if p == "t"
+                        && idx > 0
+                        && idx + 1 < parts.len()
+                        && matches!(parts[idx + 1], "il" | "ils" | "elle" | "elles" | "on")
+                    {
+                        sub.push(vec!["t".to_string()]);
+                    } else if let Some(s) = self.lookup_fr_word(p, lex) {
+                        sub.push(s);
+                    } else {
+                        return None;
+                    }
+                }
+                let mut out = Vec::new();
+                for (idx, s) in sub.into_iter().enumerate() {
+                    if idx > 0 {
+                        out.push(" ".to_string());
+                    }
+                    out.extend(s);
+                }
+                return Some(out);
+            }
+        }
         None
     }
 
@@ -634,49 +664,48 @@ impl PokkaFrontend {
         let Some(stress) = self.ru_stress.as_ref() else {
             return self.tokenizer.encode_literal(norm);
         };
+        static RU_PIECE_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let re = RU_PIECE_RE.get_or_init(|| {
+            regex::Regex::new(r"(?: ?[А-Яа-яЁё]+(?:\u{0301}[А-Яа-яЁё]*)*)|(?:[^А-Яа-яЁё]+)").unwrap()
+        });
         let mut ids = Vec::new();
-        let mut lit = String::new();
-        let chars: Vec<char> = norm.chars().collect();
-        let mut i = 0;
-        while i < chars.len() {
-            if is_cyrillic(chars[i]) {
-                let start = i;
-                while i < chars.len() && (is_cyrillic(chars[i]) || chars[i] == '\u{0301}') {
-                    i += 1;
-                }
-                let word: String = chars[start..i].iter().collect();
-                let low = word.to_lowercase();
-                if !word.contains('\u{0301}') && !low.contains('ё') {
+        for m in re.find_iter(norm) {
+            let piece = m.as_str();
+            let (lead, word) = if let Some(rest) = piece.strip_prefix(' ') {
+                (" ", rest)
+            } else {
+                ("", piece)
+            };
+            if let Some(first) = word.chars().next() {
+                if first.is_alphabetic()
+                    && !word.contains('\u{0301}')
+                    && !word.to_lowercase().contains('ё')
+                {
+                    let low = word.to_lowercase();
                     if let Some(&idx) = stress.get(&low) {
                         let wchars: Vec<char> = word.chars().collect();
                         if idx < wchars.len() {
                             let stressed_vowel = format!("{}\u{0301}", wchars[idx]);
                             if let Some(sv_id) = self.tokenizer.token_to_id(&stressed_vowel) {
-                                // Emit prefix (including any preceding space in `lit`) + atomic stressed vowel + suffix
+                                let mut pref = String::from(lead);
                                 for &c in &wchars[..idx] {
-                                    lit.push(c);
+                                    pref.push(c);
                                 }
-                                if !lit.is_empty() {
-                                    ids.extend(self.tokenizer.encode_literal(&lit));
-                                    lit.clear();
+                                if !pref.is_empty() {
+                                    ids.extend(self.tokenizer.encode_literal(&pref));
                                 }
                                 ids.push(sv_id);
-                                for &c in &wchars[idx + 1..] {
-                                    lit.push(c);
+                                let suf: String = wchars[idx + 1..].iter().collect();
+                                if !suf.is_empty() {
+                                    ids.extend(self.tokenizer.encode_literal(&suf));
                                 }
                                 continue;
                             }
                         }
                     }
                 }
-                lit.push_str(&word);
-            } else {
-                lit.push(chars[i]);
-                i += 1;
             }
-        }
-        if !lit.is_empty() {
-            ids.extend(self.tokenizer.encode_literal(&lit));
+            ids.extend(self.tokenizer.encode_literal(piece));
         }
         ids
     }
@@ -709,6 +738,28 @@ impl PokkaFrontend {
         ids
     }
 
+    /// Normalize text using the complete Pokka v5 normalizer (1:1 with Python `normalize_text`).
+    pub fn normalize(&self, language: &str, text: &str, variety: Option<&str>) -> String {
+        let lang = if language == "auto" {
+            detect_language(text)
+        } else {
+            language
+        };
+        let use_gb = matches!(variety, Some("en-GB") | Some("en-AU"));
+        let en_lex = if use_gb {
+            self.en_gb.as_ref().or(self.en_us.as_ref())
+        } else {
+            self.en_us.as_ref()
+        };
+        crate::normalizer::normalize_text(
+            text,
+            lang,
+            |w| en_lex.map_or(false, |d| d.words.contains_key(w)),
+            variety,
+            false,
+        )
+    }
+
     /// Encode text into Pokka v5 token IDs (`[<|lang:XX|>, optional <|var:YY|>, ...]`).
     pub fn encode(&self, language: &str, text: &str, variety: Option<&str>) -> Vec<u32> {
         let lang = if language == "auto" {
@@ -726,7 +777,7 @@ impl PokkaFrontend {
             }
         }
 
-        let norm = normalize_text(text, lang);
+        let norm = self.normalize(lang, text, variety);
         if norm.is_empty() {
             return ids;
         }
@@ -833,10 +884,6 @@ fn split_fr_ipa(ipa: &str) -> Vec<String> {
     out
 }
 
-fn is_cyrillic(c: char) -> bool {
-    matches!(c as u32, 0x0400..=0x04FF)
-}
-
 fn tokenize_latin_items(s: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let len = s.len();
@@ -877,481 +924,6 @@ fn tokenize_latin_items(s: &str) -> Vec<&str> {
         }
     }
     out
-}
-
-// ============================================================================
-// Lightweight text normalizer (EN numbers/abbrevs/currency + multilingual cleanup)
-// ============================================================================
-
-pub fn normalize_text(text: &str, lang: &str) -> String {
-    let nfc: String = text.nfc().collect();
-    let mut cleaned = String::with_capacity(nfc.len());
-    let keep_joiners = matches!(lang, "fa" | "ur" | "ar" | "hi" | "bn" | "th");
-    let latin_apos = matches!(
-        lang,
-        "en" | "fr" | "es" | "de" | "it" | "pt" | "nl" | "cs" | "pl" | "sv" | "tr" | "id" | "vi"
-    );
-
-    let mut prev_ws = true;
-    for ch in nfc.chars() {
-        let c = if latin_apos && (ch == '\u{2019}' || ch == '\u{2018}') {
-            '\''
-        } else if ch == '\u{201C}' || ch == '\u{201D}' {
-            '"'
-        } else if ch == '\u{2014}' || ch == '\u{2013}' {
-            ' '
-        } else {
-            ch
-        };
-        if c.is_control() || (matches!(c, '\u{200C}' | '\u{200D}') && !keep_joiners) {
-            continue;
-        }
-        if c.is_whitespace() {
-            if !prev_ws {
-                cleaned.push(' ');
-                prev_ws = true;
-            }
-        } else {
-            cleaned.push(c);
-            prev_ws = false;
-        }
-    }
-    let cleaned = cleaned.trim().to_string();
-    if lang != "en" {
-        return cleaned;
-    }
-    normalize_english(&cleaned)
-}
-
-const EN_INITIALISMS: &[&str] = &[
-    "AI", "API", "ATM", "AWS", "BBC", "BGP", "BPM", "BYU", "CBS", "CD", "CDC", "CEO", "CFO",
-    "CIA", "CLI", "CNN", "COO", "CPU", "CSS", "CST", "CTO", "CVS", "DC", "DDP", "DIY", "DMV",
-    "DNA", "DNS", "DOJ", "DOT", "DVD", "ECG", "EEG", "EKG", "EMA", "EMT", "EPA", "ESPN", "EST",
-    "ETA", "EU", "FAA", "FAQ", "FBI", "FCC", "FDA", "FDIC", "FM", "FPS", "FTC", "FYI", "GCP",
-    "GDP", "GMT", "GOP", "GPS", "GPU", "GUI", "HBO", "HD", "HDD", "HIV", "HMO", "HR", "HTML",
-    "HTTP", "HTTPS", "IBM", "ICU", "ID", "IMF", "IPO", "IQ", "IRA", "IRS", "ISP", "JFK", "KGB",
-    "KPI", "KPH", "LCD", "LED", "LGBT", "LLC", "LLM", "LP", "MBA", "MD", "MIT", "ML", "MLB",
-    "MLS", "MPH", "MRI", "MST", "MTV", "NAACP", "NBA", "NBC", "NCAA", "NFL", "NGO", "NHL",
-    "NIH", "NLP", "NPR", "NSA", "NSF", "NY", "NYC", "NYPD", "NYU", "PBS", "PC", "PCM", "PDF",
-    "PGA", "PHD", "PHP", "POW", "PR", "PST", "PTSD", "PVC", "RGB", "RNA", "ROI", "RPM", "RSVP",
-    "RTX", "RV", "SDK", "SEC", "SF", "SMS", "SQL", "SSD", "SSH", "SSL", "SUV", "TBA", "TBD",
-    "TCP", "TLS", "TMI", "TSA", "TTS", "TV", "UCLA", "UDP", "UFO", "UK", "UN", "UPS", "URL",
-    "US", "USA", "USB", "USDA", "USPS", "UTC", "UV", "VA", "VC", "VCR", "VHS", "VIP", "VPN",
-    "VS", "WHO", "WTO", "WWII", "XML",
-];
-
-fn parse_ampm(tok: &str) -> Option<(&'static str, &str)> {
-    let trimmed = tok.trim_end_matches(|c: char| matches!(c, ',' | '!' | '?' | ';' | ':' | ')'));
-    let trail = &tok[trimmed.len()..];
-    let lower = trimmed.to_ascii_lowercase();
-    match lower.as_str() {
-        "am" | "a.m." | "a.m" => Some(("A M", trail)),
-        "pm" | "p.m." | "p.m" => Some(("P M", trail)),
-        "am." => Some(("A M.", trail)),
-        "pm." => Some(("P M.", trail)),
-        _ => None,
-    }
-}
-
-fn expand_clock_time(core: &str, ampm: Option<&str>) -> Option<String> {
-    let (h_s, m_s) = core.split_once(':')?;
-    if h_s.is_empty()
-        || h_s.len() > 2
-        || m_s.len() != 2
-        || !h_s.chars().all(|c| c.is_ascii_digit())
-        || !m_s.chars().all(|c| c.is_ascii_digit())
-    {
-        return None;
-    }
-    let hh: i64 = h_s.parse().ok()?;
-    let mm: i64 = m_s.parse().ok()?;
-    if hh > 23 || mm > 59 {
-        return None;
-    }
-    let h_words = en_int_to_words(hh);
-    let base = if mm == 0 {
-        if ampm.is_some() {
-            h_words
-        } else {
-            format!("{h_words} o'clock")
-        }
-    } else if mm < 10 {
-        format!("{h_words} oh {}", en_int_to_words(mm))
-    } else {
-        format!("{h_words} {}", en_int_to_words(mm))
-    };
-    Some(match ampm {
-        Some(ap) => format!("{base} {ap}"),
-        None => base,
-    })
-}
-
-fn expand_initialism_part(part: &str) -> String {
-    if EN_INITIALISMS.contains(&part) {
-        let mut s = String::with_capacity(part.len() * 2);
-        for (i, ch) in part.chars().enumerate() {
-            if i > 0 {
-                s.push(' ');
-            }
-            s.push(ch);
-        }
-        return s;
-    }
-    part.to_string()
-}
-
-fn normalize_english(s: &str) -> String {
-    let raw_toks: Vec<&str> = s.split_whitespace().collect();
-    let mut out = Vec::with_capacity(raw_toks.len());
-    let mut i = 0;
-
-    while i < raw_toks.len() {
-        let raw_tok = raw_toks[i];
-        // Common title & standard abbreviations
-        let expanded = match raw_tok {
-            "Dr." => Some("Doctor".to_string()),
-            "Mr." => Some("Mister".to_string()),
-            "Mrs." => Some("Missus".to_string()),
-            "Ms." => Some("Miz".to_string()),
-            "Prof." => Some("Professor".to_string()),
-            "Rev." => Some("Reverend".to_string()),
-            "Gen." => Some("General".to_string()),
-            "Col." => Some("Colonel".to_string()),
-            "Capt." => Some("Captain".to_string()),
-            "St." => Some("Saint".to_string()),
-            "Jr." => Some("Junior".to_string()),
-            "Sr." => Some("Senior".to_string()),
-            "vs." | "Vs." => Some("versus".to_string()),
-            "etc." => Some("et cetera".to_string()),
-            "e.g." => Some("for example".to_string()),
-            "i.e." => Some("that is".to_string()),
-            "Ph.D." => Some("P H D".to_string()),
-            _ => None,
-        };
-        if let Some(e) = expanded {
-            out.push(e);
-            i += 1;
-            continue;
-        }
-
-        // Split leading/trailing punctuation
-        let trimmed = raw_tok
-            .trim_end_matches(|c: char| matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | ')'));
-        let trail = &raw_tok[trimmed.len()..];
-        let lead_len = trimmed
-            .bytes()
-            .take_while(|&b| b == b'(' || b == b'"')
-            .count();
-        let lead = &trimmed[..lead_len];
-        let core = &trimmed[lead_len..];
-
-        // 1. Clock time with optional following AM/PM token (e.g. "9:00", "9:00 AM", "3:15 a.m.")
-        if core.contains(':') {
-            // Check inline AM/PM suffix like "9:00AM" or "2:30pm"
-            let (time_core, inline_ap) = {
-                let lc = core.to_ascii_lowercase();
-                if lc.ends_with("am") {
-                    (&core[..core.len() - 2], Some("A M"))
-                } else if lc.ends_with("pm") {
-                    (&core[..core.len() - 2], Some("P M"))
-                } else {
-                    (core, None)
-                }
-            };
-            if inline_ap.is_some() {
-                if let Some(t) = expand_clock_time(time_core, inline_ap) {
-                    out.push(format!("{lead}{t}{trail}"));
-                    i += 1;
-                    continue;
-                }
-            }
-            if trail.is_empty() && i + 1 < raw_toks.len() {
-                if let Some((ap, ap_trail)) = parse_ampm(raw_toks[i + 1]) {
-                    if let Some(t) = expand_clock_time(core, Some(ap)) {
-                        out.push(format!("{lead}{t}{ap_trail}"));
-                        i += 2;
-                        continue;
-                    }
-                }
-            }
-            if let Some(t) = expand_clock_time(core, None) {
-                out.push(format!("{lead}{t}{trail}"));
-                i += 1;
-                continue;
-            }
-        }
-
-        // 2. Standalone hour + AM/PM (e.g. "9 AM", "3 p.m.")
-        if trail.is_empty()
-            && !core.is_empty()
-            && core.len() <= 2
-            && core.chars().all(|c| c.is_ascii_digit())
-            && i + 1 < raw_toks.len()
-        {
-            if let Ok(hh) = core.parse::<i64>() {
-                if (1..=12).contains(&hh) {
-                    if let Some((ap, ap_trail)) = parse_ampm(raw_toks[i + 1]) {
-                        out.push(format!("{lead}{} {ap}{ap_trail}", en_int_to_words(hh)));
-                        i += 2;
-                        continue;
-                    }
-                }
-            }
-        }
-
-        // 3. Numeric hyphen range (e.g. "10-15")
-        if let Some((a, b)) = core.split_once('-') {
-            if !a.is_empty()
-                && !b.is_empty()
-                && a.chars().all(|c| c.is_ascii_digit())
-                && b.chars().all(|c| c.is_ascii_digit())
-            {
-                if let (Some(wa), Some(wb)) = (expand_plain_number(a), expand_plain_number(b)) {
-                    out.push(format!("{lead}{wa}-{wb}{trail}"));
-                    i += 1;
-                    continue;
-                }
-            }
-        }
-
-        // 4. Numbers, currency, percents, ordinals, units
-        if let Some(num_w) = expand_en_number_token(core) {
-            out.push(format!("{lead}{num_w}{trail}"));
-            i += 1;
-            continue;
-        }
-
-        // 5. Initialisms (including slash-joined like "CPU/GPU")
-        if core.contains('/') {
-            let parts: Vec<String> = core.split('/').map(expand_initialism_part).collect();
-            let joined = parts.join("/");
-            if joined != core {
-                out.push(format!("{lead}{joined}{trail}"));
-                i += 1;
-                continue;
-            }
-        } else if EN_INITIALISMS.contains(&core) {
-            out.push(format!("{lead}{}{trail}", expand_initialism_part(core)));
-            i += 1;
-            continue;
-        }
-
-        out.push(raw_tok.to_string());
-        i += 1;
-    }
-    out.join(" ")
-}
-
-fn expand_en_number_token(core: &str) -> Option<String> {
-    if core.is_empty() {
-        return None;
-    }
-    // Currency: $, €, £, ¥
-    let cur_info = if let Some(r) = core.strip_prefix('$') {
-        Some((r, "dollar", "dollars", "cent", "cents"))
-    } else if let Some(r) = core.strip_prefix('€') {
-        Some((r, "euro", "euros", "cent", "cents"))
-    } else if let Some(r) = core.strip_prefix('£') {
-        Some((r, "pound", "pounds", "penny", "pence"))
-    } else if let Some(r) = core.strip_prefix('¥') {
-        Some((r, "yen", "yen", "", ""))
-    } else {
-        None
-    };
-    if let Some((rest, sing, plur, sub_s, sub_p)) = cur_info {
-        let clean = rest.replace(',', "");
-        if let Some((d, c)) = clean.split_once('.') {
-            if let (Ok(dollars), Ok(cents)) = (d.parse::<i64>(), c.parse::<i64>()) {
-                let dw = en_int_to_words(dollars);
-                let d_unit = if dollars == 1 { sing } else { plur };
-                if cents == 0 || sub_p.is_empty() {
-                    return Some(format!("{dw} {d_unit}"));
-                }
-                let cw = en_int_to_words(cents);
-                let c_unit = if cents == 1 { sub_s } else { sub_p };
-                return Some(format!("{dw} {d_unit} and {cw} {c_unit}"));
-            }
-        } else if let Ok(dollars) = clean.parse::<i64>() {
-            let dw = en_int_to_words(dollars);
-            let d_unit = if dollars == 1 { sing } else { plur };
-            return Some(format!("{dw} {d_unit}"));
-        }
-    }
-    // Percent: 42% or 3.5%
-    if let Some(rest) = core.strip_suffix('%') {
-        if let Some(w) = expand_plain_number(rest) {
-            return Some(format!("{w} percent"));
-        }
-    }
-    // Common numeric + unit suffixes (ms, MB, GB, KB, km, kg, kHz, MHz, GHz, Hz, dB, mph)
-    for (suf, sing, plur) in [
-        ("mph", "mile per hour", "miles per hour"),
-        ("kHz", "kilohertz", "kilohertz"),
-        ("MHz", "megahertz", "megahertz"),
-        ("GHz", "gigahertz", "gigahertz"),
-        ("Hz", "hertz", "hertz"),
-        ("KB", "kilobyte", "kilobytes"),
-        ("MB", "megabyte", "megabytes"),
-        ("GB", "gigabyte", "gigabytes"),
-        ("TB", "terabyte", "terabytes"),
-        ("ms", "millisecond", "milliseconds"),
-        ("km", "kilometer", "kilometers"),
-        ("cm", "centimeter", "centimeters"),
-        ("mm", "millimeter", "millimeters"),
-        ("kg", "kilogram", "kilograms"),
-        ("dB", "decibel", "decibels"),
-        ("°C", "degree Celsius", "degrees Celsius"),
-        ("°F", "degree Fahrenheit", "degrees Fahrenheit"),
-    ] {
-        if let Some(rest) = core.strip_suffix(suf) {
-            if let Some(w) = expand_plain_number(rest) {
-                let u = if rest == "1" { sing } else { plur };
-                return Some(format!("{w} {u}"));
-            }
-        }
-    }
-    // Ordinals: 1st, 2nd, 3rd, 4th...
-    for suf in ["st", "nd", "rd", "th"] {
-        if let Some(rest) = core.strip_suffix(suf) {
-            if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
-                if let Ok(n) = rest.parse::<i64>() {
-                    return Some(en_ordinal_to_words(n));
-                }
-            }
-        }
-    }
-    expand_plain_number(core)
-}
-
-fn expand_plain_number(s: &str) -> Option<String> {
-    let clean = s.replace(',', "");
-    if clean.is_empty() {
-        return None;
-    }
-    if let Some((ip, fp)) = clean.split_once('.') {
-        if !ip.is_empty()
-            && !fp.is_empty()
-            && ip.trim_start_matches('-').chars().all(|c| c.is_ascii_digit())
-            && fp.chars().all(|c| c.is_ascii_digit())
-        {
-            if let Ok(iv) = ip.parse::<i64>() {
-                let ones = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
-                let digs: Vec<&str> = fp.bytes().map(|b| ones[(b - b'0') as usize]).collect();
-                return Some(format!("{} point {}", en_int_to_words(iv), digs.join(" ")));
-            }
-        }
-        return None;
-    }
-    if clean.trim_start_matches('-').chars().all(|c| c.is_ascii_digit()) {
-        if let Ok(n) = clean.parse::<i64>() {
-            if (1900..=2099).contains(&n) && !s.contains(',') {
-                return Some(en_year_to_words(n));
-            }
-            return Some(en_int_to_words(n));
-        }
-    }
-    None
-}
-
-fn en_int_to_words(n: i64) -> String {
-    const ONES: &[&str] = &[
-        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
-        "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen",
-        "eighteen", "nineteen",
-    ];
-    const TENS: &[&str] = &[
-        "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
-    ];
-    const SCALES: &[&str] = &["", "thousand", "million", "billion", "trillion"];
-
-    if n < 0 {
-        return format!("negative {}", en_int_to_words(-n));
-    }
-    if n < 20 {
-        return ONES[n as usize].to_string();
-    }
-    if n < 100 {
-        let (q, r) = (n / 10, n % 10);
-        return if r == 0 {
-            TENS[q as usize].to_string()
-        } else {
-            format!("{}-{}", TENS[q as usize], ONES[r as usize])
-        };
-    }
-    if n < 1000 {
-        let (q, r) = (n / 100, n % 100);
-        return if r == 0 {
-            format!("{} hundred", ONES[q as usize])
-        } else {
-            format!("{} hundred {}", ONES[q as usize], en_int_to_words(r))
-        };
-    }
-    let mut parts = Vec::new();
-    let mut rem = n;
-    let mut idx = 0;
-    while rem > 0 {
-        let chunk = rem % 1000;
-        rem /= 1000;
-        if chunk > 0 {
-            let w = en_int_to_words(chunk);
-            let sc = SCALES.get(idx).copied().unwrap_or("");
-            if sc.is_empty() {
-                parts.push(w);
-            } else {
-                parts.push(format!("{w} {sc}"));
-            }
-        }
-        idx += 1;
-    }
-    parts.reverse();
-    parts.join(" ")
-}
-
-fn en_year_to_words(y: i64) -> String {
-    if y == 2000 {
-        return "two thousand".to_string();
-    }
-    if (2001..=2009).contains(&y) {
-        return format!("two thousand {}", en_int_to_words(y - 2000));
-    }
-    if (2010..=2099).contains(&y) {
-        return format!("twenty {}", en_int_to_words(y - 2000));
-    }
-    let (hi, lo) = (y / 100, y % 100);
-    if lo == 0 {
-        format!("{} hundred", en_int_to_words(hi))
-    } else if lo < 10 {
-        format!("{} oh {}", en_int_to_words(hi), en_int_to_words(lo))
-    } else {
-        format!("{} {}", en_int_to_words(hi), en_int_to_words(lo))
-    }
-}
-
-fn en_ordinal_to_words(n: i64) -> String {
-    let base = en_int_to_words(n);
-    let (prefix, sep, last) = if let Some((p, l)) = base.rsplit_once('-') {
-        (p, "-", l)
-    } else if let Some((p, l)) = base.rsplit_once(' ') {
-        (p, " ", l)
-    } else {
-        ("", "", base.as_str())
-    };
-    let ord = match last {
-        "one" => "first".to_string(),
-        "two" => "second".to_string(),
-        "three" => "third".to_string(),
-        "five" => "fifth".to_string(),
-        "eight" => "eighth".to_string(),
-        "nine" => "ninth".to_string(),
-        "twelve" => "twelfth".to_string(),
-        _ if last.ends_with('y') => format!("{}ieth", &last[..last.len() - 1]),
-        _ => format!("{last}th"),
-    };
-    if prefix.is_empty() {
-        ord
-    } else {
-        format!("{prefix}{sep}{ord}")
-    }
 }
 
 pub fn detect_language(text: &str) -> &'static str {
