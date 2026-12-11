@@ -28,6 +28,8 @@ class PokkaTTS:
     def __init__(self, model: PokkaMiniMLX, frontend: PokkaV5Frontend):
         self.model = model
         self.frontend = frontend
+        self._denoiser: Any = None
+        self._denoiser_repo: str | None = None
 
     @classmethod
     def from_pretrained(
@@ -93,8 +95,63 @@ class PokkaTTS:
     def load_voice(self, voice: str | Path, *, variety: str | None = None) -> mx.array:
         return self.model.load_voice(voice, variety=variety)
 
-    def encode_voice(self, wav_24k: np.ndarray, max_seconds: float = 5.0) -> mx.array:
-        return self.model.encode_voice(wav_24k, max_seconds=max_seconds)
+    def _get_denoiser(self, repo_id: str) -> Any:
+        if self._denoiser is None or self._denoiser_repo != repo_id:
+            from mlx_audio.sts.utils import load_model as load_sts_model
+
+            self._denoiser = load_sts_model(repo_id)
+            self._denoiser_repo = repo_id
+        return self._denoiser
+
+    def encode_voice(
+        self,
+        wav_24k: np.ndarray | str | Path,
+        max_seconds: float = 5.0,
+        *,
+        sample_rate: int = 24000,
+        denoise: bool = False,
+        denoiser_repo: str = "mlx-community/DeepFilterNet-mlx",
+    ) -> mx.array:
+        """Encode a reference audio clip (array or file path) into a Pokka voice latent.
+
+        Args:
+            wav_24k: Mono/stereo float waveform or path to an audio file.
+            max_seconds: Maximum duration (seconds) to encode (default 5.0).
+            sample_rate: Sample rate of ``wav_24k`` when passing a NumPy array (default 24000).
+            denoise: If True, run lightweight speech enhancement (``DeepFilterNet-mlx``,
+                ~70 ms on M4 Pro) on the reference clip before Mimi encoding. Significantly
+                improves output naturalness when cloning noisy microphone recordings.
+            denoiser_repo: HuggingFace repo ID or local path for the MLX denoiser.
+        """
+        from scipy.signal import resample_poly
+
+        if isinstance(wav_24k, (str, Path)):
+            import soundfile as sf
+
+            wav, sr = sf.read(wav_24k, dtype="float32")
+        else:
+            wav = np.asarray(wav_24k, dtype=np.float32)
+            sr = int(sample_rate)
+
+        if wav.ndim > 1:
+            wav = wav.mean(axis=-1)
+
+        # Trim before denoising/resampling (keep a tiny margin for filter warm-up)
+        max_in = int(round((max_seconds + 0.25) * sr))
+        if len(wav) > max_in:
+            wav = wav[:max_in]
+
+        if denoise:
+            df = self._get_denoiser(denoiser_repo)
+            df_sr = int(df.config.sample_rate)
+            wav_df = resample_poly(wav, df_sr, sr).astype(np.float32) if sr != df_sr else wav
+            wav = np.asarray(df.enhance_array(wav_df), dtype=np.float32)
+            sr = df_sr
+
+        if sr != self.SAMPLE_RATE:
+            wav = resample_poly(wav, self.SAMPLE_RATE, sr).astype(np.float32)
+
+        return self.model.encode_voice(wav, max_seconds=max_seconds)
 
     def _resolve_voice(
         self,

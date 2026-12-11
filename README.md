@@ -47,9 +47,8 @@ wav, info = tts.generate(
 )
 sf.write("out.wav", wav, tts.SAMPLE_RATE)
 
-# Or clone any voice from a 5-second 24 kHz wav:
-# ref_wav, _ = sf.read("my_voice_24k.wav", dtype="float32")
-# custom_voice = tts.encode_voice(ref_wav, max_seconds=5.0)
+# Or clone any voice from a 5-second clip (pass denoise=True for noisy mic recordings):
+# custom_voice = tts.encode_voice("my_voice.wav", max_seconds=5.0, denoise=True)
 # wav, info = tts.generate("Hello in my cloned voice!", lang="en", voice=custom_voice)
 ```
 
