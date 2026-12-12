@@ -368,7 +368,11 @@ def test_split_text_for_tts_and_generate_text(tmp_path: Path):
     m = load_mini_from_torch_safetensors(ckpt, mode="fp32")
 
     class _StubFE:
+        def __init__(self):
+            self.calls = []
+
         def encode(self, language: str, s: str, variety=None):
+            self.calls.append(s)
             return [10 + (i % 100) for i in range(max(2, len(s.split()) * 5))]
 
     v_lat = mx.zeros((6, 32), dtype=mx.float32)
@@ -385,18 +389,21 @@ def test_split_text_for_tts_and_generate_text(tmp_path: Path):
     assert info["num_chunks"] == 2
     assert len(wav) > 6 * 1920 and np.isfinite(wav).all()
 
+    frontend = _StubFE()
     streamed = list(
         m.stream_text(
             "First sentence here. Second sentence here.",
             "en",
             v_lat,
-            frontend=_StubFE(),
+            frontend=frontend,
             max_tokens_per_chunk=20,
             cfg_coef=1.0,
             max_steps=2,
             eos_threshold=100.0,
         )
     )
+    assert len(frontend.calls) == len(set(frontend.calls))
+    assert "First sentence here." in frontend.calls and "Second sentence here." in frontend.calls
     assert len(streamed) >= 3 and all(np.isfinite(x).all() for x in streamed)
 
 
@@ -406,24 +413,24 @@ def test_per_sentence_splitting_and_silence_trimming():
     def enc(s: str) -> list[int]:
         return [1] * (len(s.split()) * 4 + 2)
 
-    # Normal sentences stay separate even well under max_tokens=280
+    # Normal sentences (>=25 tokens) stay separate even well under max_tokens=280
     chunks = split_text_for_tts(
-        "Welcome to Pokka. This is a second sentence with plenty of room.",
+        "Welcome to Pokka multilingual voice synthesis. This is a second sentence with plenty of room.",
         enc,
         max_tokens=280,
     )
     assert [c for c, _ in chunks] == [
-        "Welcome to Pokka.",
+        "Welcome to Pokka multilingual voice synthesis.",
         "This is a second sentence with plenty of room.",
     ]
 
-    # Ultra-short interjection (<10 tokens) merges cleanly into neighbor
-    merged = split_text_for_tts("Hi. Welcome to Pokka.", enc, max_tokens=280)
-    assert [c for c, _ in merged] == ["Hi. Welcome to Pokka."]
+    # Short fragment/interjection (<25 tokens) merges cleanly into neighbor
+    merged = split_text_for_tts("Hi. Welcome to Pokka multilingual synthesis.", enc, max_tokens=280)
+    assert [c for c, _ in merged] == ["Hi. Welcome to Pokka multilingual synthesis."]
 
-    # Trailing ultra-short interjection merges into previous sentence
-    merged_tail = split_text_for_tts("He looked up quickly. No.", enc, max_tokens=280)
-    assert [c for c, _ in merged_tail] == ["He looked up quickly. No."]
+    # Trailing short fragment merges into previous sentence
+    merged_tail = split_text_for_tts("He looked up quickly across the empty hallway. No.", enc, max_tokens=280)
+    assert [c for c, _ in merged_tail] == ["He looked up quickly across the empty hallway. No."]
 
     # Opt-out split_by_sentence=False preserves greedy multi-sentence packing
     packed = split_text_for_tts(
@@ -537,3 +544,26 @@ def test_mlx_v5_bundle_voices_and_vocos_v2(tmp_path: Path):
     )
     assert len(wav) == 8 * 1920
     assert np.isfinite(wav).all()
+
+    # Trigger at step 3 and keep steps 3 and 4. The noise ends exactly at
+    # the stop position, so an unnecessary sixth decode would read past it.
+    noise = np.random.default_rng(12).standard_normal((5, 32)).astype(np.float32)
+    tokens = [10, 20, 30, 12100]
+    voice = reloaded.load_voice("en-us-f")
+    stopped = list(
+        reloaded.stream_audio(
+            tokens, voice, noise_override=noise, max_steps=8, mimi_chunk_frames=4,
+            min_steps_before_eos=3, eos_threshold=-np.inf, steps_after_eos=2,
+        )
+    )
+    limited = list(
+        reloaded.stream_audio(
+            tokens, voice, noise_override=noise, max_steps=5, mimi_chunk_frames=4,
+            eos_threshold=np.inf,
+        )
+    )
+    assert [len(x) for x, _ in stopped] == [len(x) for x, _ in limited]
+    assert sum(len(x) for x, _ in stopped) == 5 * 1920
+    for (audio, logit), (expected, expected_logit) in zip(stopped, limited):
+        np.testing.assert_array_equal(audio, expected)
+        assert logit == expected_logit

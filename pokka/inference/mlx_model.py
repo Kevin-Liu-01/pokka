@@ -14,7 +14,7 @@ import re
 import shutil
 import sys
 import time
-from functools import partial
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -158,14 +158,15 @@ def split_text_for_tts(
     *,
     max_tokens: int = 280,
     split_by_sentence: bool = True,
-    min_tokens_per_chunk: int = 10,
+    min_tokens_per_chunk: int = 25,
 ) -> list[tuple[str, bool]]:
     """Split arbitrary-length text into natural <=`max_tokens` chunks for skip-free streaming TTS.
 
     Returns list of `(chunk_text, is_paragraph_end)` pairs. When `split_by_sentence=True`
-    (default), keeps one sentence per chunk — only merging ultra-short interjections below
-    `min_tokens_per_chunk` (e.g. "Hi.", "Yes.") — so the model stays in its single-sentence
-    training distribution, avoids multi-sentence pause drift/stalls, and minimizes TTFA.
+    (default), keeps one sentence per chunk — only merging short fragments/interjections below
+    `min_tokens_per_chunk` (e.g. "Hi.", "Yes.") — so the model avoids short-chunk EOS repetitions,
+    stays in its single-sentence training distribution, avoids multi-sentence pause drift/stalls,
+    and minimizes TTFA.
     """
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n+|\n+", text) if p.strip()]
     chunks: list[tuple[str, bool]] = []
@@ -727,7 +728,7 @@ class PokkaMiniMLX(nn.Module):
         """Stream PCM audio.
 
         When `frames_per_step == 1` and `mimi_chunk_frames > 1` (e.g., 4):
-        - Step 0 decodes immediately (1 frame) for minimal TTFA (~5-7 ms).
+        - Decode the first frame as soon as the vocoder has its required lookahead.
         - Subsequent frames buffer in chunks of `mimi_chunk_frames` and decode in ONE Mimi call.
         - Any leftover buffered frames flush cleanly at EOS.
         """
@@ -989,14 +990,14 @@ class PokkaMiniMLX(nn.Module):
 
         step_fn = self._get_compiled_b1_step(lsd_decode_steps, b1_cache_len)
 
-        def _enqueue_b1(step_idx: int, prev_in, kc_in, vc_in):
-            nonlocal b1_cache_len, step_fn
+        def _enqueue_b1(step_idx: int, prev_in):
+            nonlocal b1_cache_len, step_fn, k_c, v_c
             slot_val = p_c + step_idx
             if slot_val >= b1_cache_len:
                 grow = 256
                 pad_shape = (1, fl.transformer.num_kv_heads, grow, fl.transformer.head_dim)
-                kc_in = [mx.concatenate([k, mx.zeros(pad_shape, dtype=cdtype)], axis=2) for k in kc_in]
-                vc_in = [mx.concatenate([v, mx.zeros(pad_shape, dtype=cdtype)], axis=2) for v in vc_in]
+                k_c = [mx.concatenate([k, mx.zeros(pad_shape, dtype=cdtype)], axis=2) for k in k_c]
+                v_c = [mx.concatenate([v, mx.zeros(pad_shape, dtype=cdtype)], axis=2) for v in v_c]
                 b1_cache_len += grow
                 step_fn = self._get_compiled_b1_step(lsd_decode_steps, b1_cache_len)
             if noise_override is not None:
@@ -1004,33 +1005,33 @@ class PokkaMiniMLX(nn.Module):
             else:
                 n_arr = mx.random.normal(shape=(1, fl.ldim), dtype=mx.float32) * std
             slot_arr = mx.array(slot_val, dtype=mx.int32)
-            n_lat, e_arr, kc_out, vc_out = step_fn(prev_in, kc_in, vc_in, slot_arr, n_arr)
+            # Release the previous cache references before dispatch so MLX can
+            # reuse their buffers for the slice updates.
+            n_lat, e_arr, k_c, v_c = step_fn(prev_in, k_c, v_c, slot_arr, n_arr)
             p_out = n_lat[:, None, :]
-            mx.async_eval(e_arr, p_out, kc_out, vc_out)
-            return p_out, e_arr, kc_out, vc_out
+            mx.async_eval(e_arr, p_out, k_c, v_c)
+            return p_out, e_arr
 
         # 1-step async_eval pipelining: keep the next frame queued on Metal while CPU checks EOS & yields PCM.
-        pending = (
-            _enqueue_b1(1, prev, k_c, v_c)
-            if max_steps > 1 and (noise_override is None or 1 < len(noise_override))
-            else None
-        )
+        pending = None
 
         for step in range(1, max_steps):
+            # Stop before decoding a discarded frame. Flush with the last emitted logit.
+            if eos_trigger is not None and step >= eos_trigger + steps_after_eos:
+                break
             t_f = time.perf_counter()
             if pending is None:
-                pending = _enqueue_b1(step, prev, k_c, v_c)
-            prev_cur, eos_cur, k_c, v_c = pending
+                pending = _enqueue_b1(step, prev)
+            prev_cur, eos_cur = pending
             pending = None
 
-            # Speculatively queue step + 1 before syncing step's EOS scalar to eliminate CPU<->GPU bubble.
             can_prefetch = (
                 step + 1 < max_steps
                 and (noise_override is None or step + 1 < len(noise_override))
                 and (eos_trigger is None or step + 1 < eos_trigger + steps_after_eos)
             )
             if can_prefetch:
-                pending = _enqueue_b1(step + 1, prev_cur, k_c, v_c)
+                pending = _enqueue_b1(step + 1, prev_cur)
 
             eos_logit = float(eos_cur.item())
             flow_ms_total += (time.perf_counter() - t_f) * 1000.0
@@ -1039,8 +1040,6 @@ class PokkaMiniMLX(nn.Module):
                 eos_trigger = step
                 if steps_after_eos == 0:
                     break
-            elif eos_trigger is not None and step >= eos_trigger + steps_after_eos:
-                break
 
             prev = prev_cur
             steps_generated += 1
@@ -1112,7 +1111,7 @@ class PokkaMiniMLX(nn.Module):
         variety: str | None = None,
         max_tokens_per_chunk: int = 280,
         split_by_sentence: bool = True,
-        min_tokens_per_chunk: int = 10,
+        min_tokens_per_chunk: int = 25,
         trim_silence: bool = True,
         pause_seconds: float = 0.22,
         paragraph_pause_seconds: float = 0.45,
@@ -1127,7 +1126,12 @@ class PokkaMiniMLX(nn.Module):
         in-distribution prefix window) with dead leading/trailing silence trimmed per chunk for
         0% skipped words, crisp inter-sentence pacing, and constant low TTFA.
         """
-        encode_fn = lambda s: frontend.encode(language, s, variety=variety)
+        # Reuse the tokens computed while sizing sentences. Keep them local to
+        # this stream so different languages, varieties and frontends stay isolated.
+        @lru_cache
+        def encode_fn(s: str) -> list[int] | np.ndarray:
+            return frontend.encode(language, s, variety=variety)
+
         plan = split_text_for_tts(
             text,
             encode_fn,
@@ -1247,7 +1251,7 @@ class PokkaMiniMLX(nn.Module):
         variety: str | None = None,
         max_tokens_per_chunk: int = 280,
         split_by_sentence: bool = True,
-        min_tokens_per_chunk: int = 10,
+        min_tokens_per_chunk: int = 25,
         trim_silence: bool = True,
         pause_seconds: float = 0.22,
         paragraph_pause_seconds: float = 0.45,
@@ -1256,7 +1260,12 @@ class PokkaMiniMLX(nn.Module):
         **stream_kwargs,
     ) -> tuple[np.ndarray, dict[str, Any]]:
         """Synthesize arbitrary-length text with per-sentence chunking, edge trimming, and metadata."""
-        encode_fn = lambda s: frontend.encode(language, s, variety=variety)
+        # Reuse the tokens computed while sizing sentences. Keep them local to
+        # this stream so different languages, varieties and frontends stay isolated.
+        @lru_cache
+        def encode_fn(s: str) -> list[int] | np.ndarray:
+            return frontend.encode(language, s, variety=variety)
+
         plan = split_text_for_tts(
             text,
             encode_fn,

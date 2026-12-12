@@ -217,6 +217,79 @@ def test_v5_b1_and_mini_distill_steps_with_eos_loss():
         assert losses[1] < losses[0], f"{mode_name}: expected loss to decrease, got {losses}"
 
 
+def test_mini_flow_aware_output_distill_polish():
+    from pokka.train_lib.distill_mini import _build_polish_adamw
+
+    teacher = _make_fl(
+        d_model=128, num_heads=4, num_kv_heads=2, num_layers=3, dim_ff=384, z_dim=None, seed=20
+    )
+    student = _make_fl(
+        d_model=64, num_heads=2, num_kv_heads=1, num_layers=2, dim_ff=192, z_dim=128, seed=21
+    )
+    student.load_state_dict(shrink_v5_teacher_to_student(teacher, student), strict=True)
+    teacher.eval()
+    disable_grad(teacher)
+    stamp_state_names(teacher)
+
+    flow = build_flow("lsd")
+    disable_grad(student.flow_net)
+    disable_grad(student.out_eos)
+    disable_grad(flow)
+    student.bos_emb.requires_grad_(False)
+
+    args = TrainArgs(
+        model_config="training/configs/model_mini_12l.yaml",
+        text_dropout=0.0,
+        voice_dropout=0.0,
+        input_latent_noise_std=0.0,
+        distill_cfg_coef=1.9,
+    )
+    args.optim.type = "adamw"
+    args.optim.lr = 1e-3
+    model = V5DistillModel(
+        student,
+        flow,
+        args,
+        eos_distill_weight=0.005,
+        z_distill_weight=0.25,
+        flow_distill_weight=1.0,
+        flow_noise_std=0.5,
+    )
+    model.__dict__["distill_teacher"] = teacher
+    model.train()
+
+    opt = _build_polish_adamw(model, args, low_layer_lr_scale=0.5, proj_lr_scale=3.0)
+    scales = sorted({round(g["lr_scale"], 2) for g in opt.param_groups})
+    assert scales == [0.5, 1.0, 3.0], scales
+
+    flow_w_before = student.flow_net.cond_embed.weight.detach().clone()
+    eos_w_before = student.out_eos.weight.detach().clone()
+
+    torch.manual_seed(99)
+    lat = torch.randn(2, 10, 32)
+    mask = torch.ones(2, 10, dtype=torch.bool)
+    mask[0, 8:] = False
+    mask[1, 7:] = False
+    voice = torch.randn(2, 6, 32)
+    counts = torch.tensor([6, 4])
+    texts = [torch.randint(10, 500, (9,)), torch.randint(10, 500, (6,))]
+
+    opt.zero_grad(set_to_none=True)
+    loss, metrics = model(lat, mask, texts, voice, num_voice_prompt_frames=counts)
+    assert torch.isfinite(loss) and float(metrics["flow_mse"]) > 0.0
+    expected = metrics["flow_mse"] + 0.25 * metrics["distill_mse"] + 0.005 * metrics["eos_mse"]
+    assert torch.isclose(metrics["loss"], expected, atol=1e-5), metrics
+    loss.backward()
+    assert student.z_proj.weight.grad is not None and student.z_proj.weight.grad.abs().sum() > 0
+    assert student.transformer.layers[0].norm1_post.weight.grad is not None
+    assert student.transformer.layers[1].norm2_post.weight.grad is not None
+    assert student.flow_net.cond_embed.weight.grad is None
+    assert student.out_eos.weight.grad is None
+    opt.step()
+    assert torch.equal(student.flow_net.cond_embed.weight, flow_w_before)
+    assert torch.equal(student.out_eos.weight, eos_w_before)
+
+
 def test_anneal_warm_start_and_weighting_and_mini_filter(tmp_path: Path):
     # 1) Test EMA warm start overlays EMA params while keeping emb_mean/emb_std buffers
     fl = _make_fl(d_model=64, num_heads=2, num_kv_heads=1, num_layers=2, dim_ff=192, seed=5)

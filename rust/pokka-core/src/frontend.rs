@@ -794,8 +794,8 @@ impl PokkaFrontend {
     }
 
     /// Split long text into natural per-sentence `<= max_tokens` chunks (protecting abbreviations).
-    /// Only merges ultra-short interjections (`< 10` tokens, e.g. "Hi.", "Yes.") so the model
-    /// stays inside its single-sentence training distribution with crisp inter-sentence pacing.
+    /// Merges short fragments/interjections (`< 25` tokens, e.g. "Hi.", "Yes.") so the model
+    /// avoids short-chunk EOS repetitions while staying inside its single-sentence training distribution.
     pub fn split_text_for_tts(
         &self,
         text: &str,
@@ -803,7 +803,7 @@ impl PokkaFrontend {
         variety: Option<&str>,
         max_tokens: usize,
     ) -> Vec<(String, bool)> {
-        const MIN_TOKENS_PER_CHUNK: usize = 10;
+        const MIN_TOKENS_PER_CHUNK: usize = 25;
         let mut chunks = Vec::new();
         let paragraphs: Vec<&str> = text
             .split('\n')

@@ -53,10 +53,10 @@ MIMI_LATENT_DIM = 32
 
 
 class V5DistillModel(TrainableTTS):
-    """TrainableTTS subclass adding explicit EOS-logit MSE matching (`0.1 * MSE(out_eos)`).
+    """TrainableTTS subclass supporting z-MSE, EOS-logit MSE, and flow-aware 1-step output distillation.
 
     Works identically for both Stage 2C (421M B=1 self-distill) and Section 3 (Pokka-Mini v5
-    12L/8L depth+width+CFG distill), keeping `external/pocket-tts` untouched.
+    12L/8L depth+width+CFG distill + flow-aware Stage 2 polish), keeping `external/pocket-tts` untouched.
     """
 
     def __init__(
@@ -66,9 +66,15 @@ class V5DistillModel(TrainableTTS):
         args,
         *,
         eos_distill_weight: float = 0.1,
+        z_distill_weight: float = 1.0,
+        flow_distill_weight: float = 0.0,
+        flow_noise_std: float = 0.5,
     ):
         super().__init__(flow_lm, flow, args)
         self.eos_distill_weight = float(eos_distill_weight)
+        self.z_distill_weight = float(z_distill_weight)
+        self.flow_distill_weight = float(flow_distill_weight)
+        self.flow_noise_std = float(flow_noise_std)
 
     def forward(
         self,
@@ -103,18 +109,40 @@ class V5DistillModel(TrainableTTS):
         denom = shifted_mask.sum().clamp(min=1)
 
         z_mse = ((z - z_t).square().mean(dim=-1) * shifted_mask).sum() / denom
+        loss = self.z_distill_weight * z_mse
+
+        if self.flow_distill_weight > 0.0:
+            valid = mask.bool()
+            z_v = z[valid]
+            if z_v.shape[0] > 0:
+                zt_v = z_t[valid].to(z_v.dtype)
+                n_v = z_v.shape[0]
+                s_t = torch.zeros((n_v, 1), device=z_v.device, dtype=z_v.dtype)
+                t_t = torch.ones((n_v, 1), device=z_v.device, dtype=z_v.dtype)
+                eps = torch.randn((n_v, fl.ldim), device=z_v.device, dtype=z_v.dtype) * self.flow_noise_std
+                v_s = fl.flow_net(z_v, s_t, t_t, eps)
+                with torch.no_grad():
+                    v_t = fl.flow_net(zt_v, s_t, t_t, eps)
+                # 1-step LSD output is y = eps + v, so (y_s - y_t) == (v_s - v_t) for matched eps.
+                flow_mse = (v_s - v_t).square().mean()
+            else:
+                flow_mse = torch.zeros_like(z_mse)
+            loss = loss + self.flow_distill_weight * flow_mse
+        else:
+            flow_mse = torch.zeros_like(z_mse)
+
         if self.eos_distill_weight > 0.0:
             eos_s = fl.out_eos(z).squeeze(-1)
             with torch.no_grad():
                 eos_t = fl.out_eos(z_t.to(fl.out_eos.weight.dtype)).squeeze(-1)
             eos_mse = ((eos_s - eos_t).square() * shifted_mask).sum() / denom
-            loss = z_mse + self.eos_distill_weight * eos_mse
+            loss = loss + self.eos_distill_weight * eos_mse
         else:
             eos_mse = torch.zeros_like(z_mse)
-            loss = z_mse
 
         return loss, {
             "distill_mse": z_mse.detach(),
+            "flow_mse": flow_mse.detach(),
             "eos_mse": eos_mse.detach(),
             "loss": loss.detach(),
         }
@@ -198,7 +226,7 @@ def build_v5_b1_distill_models(
 def validate_distill(model, plans, device, world_size: int = 1):
     was_training = model.training
     model.eval()
-    sums = torch.zeros((len(plans), 4), dtype=torch.float64, device=device)
+    sums = torch.zeros((len(plans), 5), dtype=torch.float64, device=device)
     cuda = device.type == "cuda"
     try:
         with torch.random.fork_rng(devices=[device] if cuda else []):
@@ -211,16 +239,18 @@ def validate_distill(model, plans, device, world_size: int = 1):
                     sums[i, 0] += float(metrics["distill_mse"]) * eos_steps
                     sums[i, 1] += float(metrics["eos_mse"]) * eos_steps
                     sums[i, 2] += float(metrics["loss"]) * eos_steps
-                    sums[i, 3] += eos_steps
+                    sums[i, 3] += float(metrics.get("flow_mse", 0.0)) * eos_steps
+                    sums[i, 4] += eos_steps
     finally:
         model.train(was_training)
     if world_size > 1:
         dist.all_reduce(sums)
     out = {}
-    for name, (zm, em, tot, n) in zip(plans, sums.cpu().tolist()):
+    for name, (zm, em, tot, fm, n) in zip(plans, sums.cpu().tolist()):
         if n:
             out[name] = {
                 "distill_mse": zm / n,
+                "flow_mse": fm / n,
                 "eos_mse": em / n,
                 "loss": tot / n,
             }

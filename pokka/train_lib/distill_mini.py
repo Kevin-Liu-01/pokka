@@ -321,9 +321,14 @@ def build_v5_mini_distill_models(
     *,
     cfg_coef: float = 2.0,
     eos_distill_weight: float = 0.1,
+    z_distill_weight: float = 1.0,
+    flow_distill_weight: float = 0.0,
+    flow_noise_std: float = 0.5,
+    init_student_weights: str | Path | None = None,
+    freeze_bottom_layers: int = 0,
     load_mimi_weights: bool = True,
 ):
-    """Build Pokka-Mini v5 student seeded from & distilling against frozen 421M v5 teacher."""
+    """Build Pokka-Mini v5 student seeded from teacher (or warm-started from an existing Mini ckpt)."""
     t_cfg = load_model_config(str(teacher_model_yaml), {})
     s_cfg = load_model_config(str(student_model_yaml), {})
 
@@ -356,8 +361,16 @@ def build_v5_mini_distill_models(
             mimi.load_state_dict(mimi_state, strict=True)
         del raw
 
-    seeded = shrink_v5_teacher_to_student(teacher_fl, student_fl)
-    student_fl.load_state_dict(seeded, strict=True)
+    if init_student_weights is not None:
+        s_raw = safetensors.torch.load_file(str(init_student_weights))
+        s_state = {
+            k.removeprefix("flow_lm."): v for k, v in s_raw.items() if k.startswith("flow_lm.")
+        }
+        student_fl.load_state_dict(s_state, strict=True)
+        del s_raw
+    else:
+        seeded = shrink_v5_teacher_to_student(teacher_fl, student_fl)
+        student_fl.load_state_dict(seeded, strict=True)
 
     teacher_fl.eval()
     disable_grad(teacher_fl)
@@ -376,16 +389,62 @@ def build_v5_mini_distill_models(
         student_fl.emb_mean.requires_grad_(False)
     if isinstance(student_fl.emb_std, nn.Parameter):
         student_fl.emb_std.requires_grad_(False)
+    if freeze_bottom_layers > 0:
+        disable_grad(student_fl.conditioner)
+        disable_grad(student_fl.input_linear)
+        student_fl.speaker_proj_weight.requires_grad_(False)
+        student_fl.bos_before_voice.requires_grad_(False)
+        for li in range(min(freeze_bottom_layers, len(student_fl.transformer.layers))):
+            disable_grad(student_fl.transformer.layers[li])
 
     args.distill_cfg_coef = float(cfg_coef)
     args.text_dropout = 0.0
     args.voice_dropout = 0.0
 
     model = V5DistillModel(
-        student_fl, flow, args, eos_distill_weight=eos_distill_weight
+        student_fl,
+        flow,
+        args,
+        eos_distill_weight=eos_distill_weight,
+        z_distill_weight=z_distill_weight,
+        flow_distill_weight=flow_distill_weight,
+        flow_noise_std=flow_noise_std,
     )
     model.__dict__["distill_teacher"] = teacher_fl
     return model, mimi, s_cfg
+
+
+def _build_polish_adamw(
+    model: V5DistillModel,
+    args,
+    *,
+    low_layer_lr_scale: float = 1.0,
+    proj_lr_scale: float = 1.0,
+) -> torch.optim.Optimizer:
+    """Build AdamW with optional per-region lr_scale (bottom layers vs top layers vs z_proj/out_norm)."""
+    n_layers = len(model.flow_lm.transformer.layers)
+    half = n_layers // 2
+    buckets: dict[tuple[float, float], list[nn.Parameter]] = {}
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        wd = args.optim.weight_decay if p.ndim >= 2 else 0.0
+        scale = 1.0
+        if "z_proj" in name or "out_norm" in name:
+            scale = proj_lr_scale
+        elif "transformer.layers." in name:
+            after = name.split("transformer.layers.", 1)[1]
+            idx = int(after.split(".", 1)[0])
+            if idx < half:
+                scale = low_layer_lr_scale
+        elif any(k in name for k in ("conditioner.", "input_linear.", "speaker_proj_weight", "bos_before_voice")):
+            scale = low_layer_lr_scale
+        buckets.setdefault((scale, wd), []).append(p)
+    groups = [
+        {"params": params, "lr": args.optim.lr * scale, "lr_scale": scale, "weight_decay": wd}
+        for (scale, wd), params in buckets.items()
+    ]
+    return torch.optim.AdamW(groups, lr=args.optim.lr, betas=(0.9, 0.95), eps=1e-8)
 
 
 def mini_validation_plans(
@@ -434,10 +493,17 @@ def main():
     p.add_argument("--student-model-config", required=True)
     p.add_argument("--teacher-model-config", default="training/configs/model_421m.yaml")
     p.add_argument("--teacher-weights", required=True)
+    p.add_argument("--init-student-weights", default=None, help="Optional existing Mini model.safetensors to warm-start Stage 2 polish")
     p.add_argument("--data-root", default=str(V5_ROOT))
     p.add_argument("--languages", nargs="+", default=list(MINI_V5_LANGUAGES))
     p.add_argument("--distill-cfg-coef", type=float, default=1.9)
     p.add_argument("--eos-distill-weight", type=float, default=0.005)
+    p.add_argument("--z-distill-weight", type=float, default=1.0)
+    p.add_argument("--flow-distill-weight", type=float, default=0.0, help="Weight on 1-step LSD output MSE through frozen flow_net")
+    p.add_argument("--flow-noise-std", type=float, default=0.5, help="Noise std for 1-step flow output distillation (0.5 = temp 0.25)")
+    p.add_argument("--freeze-bottom-layers", type=int, default=0, help="Optional: freeze embeddings + first K transformer layers")
+    p.add_argument("--low-layer-lr-scale", type=float, default=1.0, help="AdamW LR multiplier for bottom half of layers + embeddings")
+    p.add_argument("--proj-lr-scale", type=float, default=1.0, help="AdamW LR multiplier for z_proj and out_norm")
     p.add_argument("--input-latent-noise-std", type=float, default=0.10)
     p.add_argument("--min-vf-frames", type=int, default=40)
     p.add_argument("--min-vf-penalty", type=float, default=0.25)
@@ -537,16 +603,44 @@ def main():
         args,
         cfg_coef=opts.distill_cfg_coef,
         eos_distill_weight=opts.eos_distill_weight,
+        z_distill_weight=opts.z_distill_weight,
+        flow_distill_weight=opts.flow_distill_weight,
+        flow_noise_std=opts.flow_noise_std,
+        init_student_weights=opts.init_student_weights,
+        freeze_bottom_layers=opts.freeze_bottom_layers,
     )
     model.to(device).train()
     model.distill_teacher.to(device).eval()
 
-    optimizer = build_optimizer(model, args, device, rank)
+    if opts.optimizer == "adamw" and (opts.low_layer_lr_scale != 1.0 or opts.proj_lr_scale != 1.0):
+        optimizer = _build_polish_adamw(
+            model,
+            args,
+            low_layer_lr_scale=opts.low_layer_lr_scale,
+            proj_lr_scale=opts.proj_lr_scale,
+        )
+    else:
+        optimizer = build_optimizer(model, args, device, rank)
     ema = EMA(model, args.ema_decay) if is_main else None
 
-    fingerprint = hashlib.sha256(
+    legacy_fingerprint = hashlib.sha256(
         f"v5mini:{opts.student_model_config}:{opts.teacher_weights}:{opts.distill_cfg_coef}:{opts.eos_distill_weight}:{','.join(mini_langs)}".encode()
     ).hexdigest()
+    using_polish_defaults = (
+        opts.init_student_weights is None
+        and opts.z_distill_weight == 1.0
+        and opts.flow_distill_weight == 0.0
+        and opts.flow_noise_std == 0.5
+        and opts.freeze_bottom_layers == 0
+        and opts.low_layer_lr_scale == 1.0
+        and opts.proj_lr_scale == 1.0
+    )
+    if using_polish_defaults:
+        fingerprint = legacy_fingerprint
+    else:
+        fingerprint = hashlib.sha256(
+            f"v5mini:{opts.student_model_config}:{opts.teacher_weights}:{opts.init_student_weights}:{opts.distill_cfg_coef}:{opts.z_distill_weight}:{opts.flow_distill_weight}:{opts.flow_noise_std}:{opts.freeze_bottom_layers}:{opts.low_layer_lr_scale}:{opts.proj_lr_scale}:{opts.eos_distill_weight}:{','.join(mini_langs)}".encode()
+        ).hexdigest()
 
     start = 0
     best = float("inf")
@@ -663,11 +757,12 @@ def main():
         val0 = validate_distill(model, plans, device, world_size)
         score0 = float(np.mean([val0[l]["loss"] for l in mini_langs]))
         z0 = float(np.mean([val0[l]["distill_mse"] for l in mini_langs]))
+        f0 = float(np.mean([val0[l]["flow_mse"] for l in mini_langs]))
         e0 = float(np.mean([val0[l]["eos_mse"] for l in mini_langs]))
         if is_main:
             print(
-                f"VALIDATION 0 macro_loss={score0:.5f} macro_z={z0:.5f} macro_eos={e0:.5f}",
-                json.dumps({l: round(val0[l]["distill_mse"], 5) for l in mini_langs}),
+                f"VALIDATION 0 macro_loss={score0:.5f} macro_flow={f0:.5f} macro_z={z0:.5f} macro_eos={e0:.5f}",
+                json.dumps({l: round(val0[l]["flow_mse"] if opts.flow_distill_weight > 0 else val0[l]["distill_mse"], 5) for l in mini_langs}),
                 flush=True,
             )
 
@@ -688,6 +783,7 @@ def main():
             optimizer.zero_grad(set_to_none=True)
 
             loss_accum = torch.zeros((), device=device)
+            flow_accum = torch.zeros((), device=device)
             eos_accum = torch.zeros((), device=device)
             n_mb = len(plan["batches"])
             for mi, batch in enumerate(plan["batches"]):
@@ -703,6 +799,7 @@ def main():
                     )
                 (loss * weight).backward()
                 loss_accum = loss_accum + loss.detach() * weight
+                flow_accum = flow_accum + metrics["flow_mse"] * weight
                 eos_accum = eos_accum + metrics["eos_mse"] * weight
 
             last_step = step + 1
@@ -724,8 +821,10 @@ def main():
             if do_log:
                 if world_size > 1:
                     dist.all_reduce(loss_accum, op=dist.ReduceOp.AVG)
+                    dist.all_reduce(flow_accum, op=dist.ReduceOp.AVG)
                     dist.all_reduce(eos_accum, op=dist.ReduceOp.AVG)
                 lv = float(loss_accum.item())
+                fv = float(flow_accum.item())
                 ev = float(eos_accum.item())
                 nv = float(norm.item())
                 if not np.isfinite(lv) or not np.isfinite(nv):
@@ -735,6 +834,7 @@ def main():
                         "step": last_step,
                         "lr": lr,
                         "loss": round(lv, 6),
+                        "flow_mse": round(fv, 6),
                         "eos_mse": round(ev, 6),
                         "grad_norm": round(nv, 4),
                         "seconds": round(elapsed, 4),
@@ -759,16 +859,17 @@ def main():
                 val = validate_distill(model, plans, device, world_size)
                 score = float(np.mean([val[l]["loss"] for l in mini_langs]))
                 mz = float(np.mean([val[l]["distill_mse"] for l in mini_langs]))
+                mf = float(np.mean([val[l]["flow_mse"] for l in mini_langs]))
                 me = float(np.mean([val[l]["eos_mse"] for l in mini_langs]))
                 if is_main:
                     assert log is not None
                     log.write(
-                        json.dumps({"type": "validation", "step": last_step, "macro_loss": score, "macro_z": mz, "macro_eos": me, "metrics": val})
+                        json.dumps({"type": "validation", "step": last_step, "macro_loss": score, "macro_flow": mf, "macro_z": mz, "macro_eos": me, "metrics": val})
                         + "\n"
                     )
                     print(
-                        f"VALIDATION {last_step} macro_loss={score:.5f} macro_z={mz:.5f} macro_eos={me:.5f}",
-                        json.dumps({l: round(val[l]["distill_mse"], 5) for l in mini_langs}),
+                        f"VALIDATION {last_step} macro_loss={score:.5f} macro_flow={mf:.5f} macro_z={mz:.5f} macro_eos={me:.5f}",
+                        json.dumps({l: round(val[l]["flow_mse"] if opts.flow_distill_weight > 0 else val[l]["distill_mse"], 5) for l in mini_langs}),
                         flush=True,
                     )
 

@@ -99,7 +99,9 @@ def _collate_clips(
     clips: list[tuple[np.ndarray, np.ndarray]],
     device: torch.device,
 ) -> tuple[torch.Tensor, torch.Tensor, list[torch.Tensor]]:
-    max_t = max(c[0].shape[0] for c in clips)
+    # Allocate max_t + 1 so even the longest clip in the batch has a False tail frame
+    # for positive EOS supervision (matching cache.py and TrainableTTS.forward).
+    max_t = max(c[0].shape[0] for c in clips) + 1
     bsz = len(clips)
     lat = torch.zeros((bsz, max_t, 32), dtype=torch.float32, device=device)
     mask = torch.zeros((bsz, max_t), dtype=torch.bool, device=device)
@@ -130,6 +132,7 @@ def _eval_single_model(
     tot_n = 0.0
     gen_state = torch.get_rng_state()
     cuda_state = torch.cuda.get_rng_state(device) if device.type == "cuda" else None
+    mps_state = torch.mps.get_rng_state() if torch.backends.mps.is_available() else None
     torch.manual_seed(seed)
     try:
         for i in range(0, len(val_clips), batch_size):
@@ -149,6 +152,8 @@ def _eval_single_model(
         torch.set_rng_state(gen_state)
         if cuda_state is not None:
             torch.cuda.set_rng_state(cuda_state, device)
+        if mps_state is not None:
+            torch.mps.set_rng_state(mps_state)
     return {
         "loss": tot_loss / max(1.0, tot_n),
         "flow_loss": tot_flow / max(1.0, tot_n),
@@ -221,6 +226,7 @@ def optimize_voice_prompt(
     """Optimize a `[T_v, 32]` soft-prompt voice latent tensor against one or more frozen models."""
     assert len(clips) >= 10, f"Need at least 10 clips, got {len(clips)}"
     specs = _normalize_models(models)
+    torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
     order = rng.permutation(len(clips))
     n_val = max(4, min(32, int(round(len(clips) * val_fraction))))
@@ -239,6 +245,8 @@ def optimize_voice_prompt(
     best_step = 0
     best_tensor = voice_param.detach().cpu().numpy()[0].copy()
     history = [{"step": 0, **val0, "drift_rms": 0.0}]
+    grad_norm_sums: dict[str, float] = {name: 0.0 for name, _, _ in specs}
+    grad_norm_count = 0
     print(
         f"  [step   0] val_loss={val0['loss']:.5f} flow={val0['flow_loss']:.5f} "
         f"eos={val0['eos_loss']:.5f}{_format_per_model(val0)}",
@@ -264,11 +272,17 @@ def optimize_voice_prompt(
 
         opt.zero_grad(set_to_none=True)
         # Accumulate per-model gradients sequentially so only one activation graph lives in RAM at a time.
-        for _, tts, weight in specs:
+        prev_grad: torch.Tensor | None = None
+        for name, tts, weight in specs:
             vp = voice_param.expand(bsz, -1, -1)
             with torch.autocast(device.type, dtype=amp_dtype, enabled=use_amp):
                 tts_loss, _ = tts(lat, mask, texts, vp, num_voice_prompt_frames=counts)
             (weight * tts_loss).backward()
+            if voice_param.grad is not None:
+                delta_g = voice_param.grad if prev_grad is None else (voice_param.grad - prev_grad)
+                grad_norm_sums[name] += float(delta_g.detach().norm().item())
+                prev_grad = voice_param.grad.detach().clone()
+        grad_norm_count += 1
         if anchor_weight > 0.0:
             anchor = F.mse_loss(voice_param, init_t)
             (anchor_weight * anchor).backward()
@@ -278,7 +292,13 @@ def optimize_voice_prompt(
         if step % eval_every == 0 or step == steps:
             v = eval_voice_prompt(specs, voice_param.detach(), val_clips, device, batch_size=batch_size)
             drift = float(torch.sqrt(F.mse_loss(voice_param.detach(), init_t)).item())
-            history.append({"step": step, **v, "drift_rms": round(drift, 4)})
+            mean_gnorms = {
+                name: round(grad_norm_sums[name] / max(1, grad_norm_count), 5)
+                for name, _, _ in specs
+            }
+            grad_norm_sums = {name: 0.0 for name, _, _ in specs}
+            grad_norm_count = 0
+            history.append({"step": step, **v, "drift_rms": round(drift, 4), "grad_norms": mean_gnorms})
             marker = ""
             if v["loss"] < best_val:
                 best_val = v["loss"]
@@ -365,6 +385,11 @@ def main():
         help="Optional label per model (repeatable 1-to-1)",
     )
     p.add_argument("--clips-npz", required=True, help="Pre-encoded speaker clips npz (voice_init, lat_*, tok_*)")
+    p.add_argument(
+        "--voice-init-preset",
+        default=None,
+        help="Optional .safetensors voice preset to override npz voice_init (recommended to anchor to exact released preset)",
+    )
     p.add_argument("--out", required=True, help="Output .safetensors voice preset path")
     p.add_argument("--steps", type=int, default=240)
     p.add_argument("--batch-size", type=int, default=8)
@@ -399,7 +424,11 @@ def main():
         model_specs.append((name, tts, w))
 
     d = np.load(args.clips_npz)
-    voice_init = d["voice_init"].astype(np.float32)
+    if args.voice_init_preset:
+        voice_init = safetensors.torch.load_file(str(args.voice_init_preset))["voice_latents"].float().cpu().numpy()
+        print(f"Loaded canonical voice_init from {args.voice_init_preset} shape={voice_init.shape}", flush=True)
+    else:
+        voice_init = d["voice_init"].astype(np.float32)
     n_clips = int(d["n_clips"])
     clips = [(d[f"lat_{i}"], d[f"tok_{i}"]) for i in range(n_clips)]
     print(f"Loaded {n_clips} clips, voice_init shape={voice_init.shape}", flush=True)

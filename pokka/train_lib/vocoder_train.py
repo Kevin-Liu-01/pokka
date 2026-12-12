@@ -464,21 +464,27 @@ def main() -> None:
 
     if o.init_ckpt:
         ck0 = torch.load(o.init_ckpt, map_location="cpu", weights_only=False)
-        gen.load_state_dict(ck0["gen"], strict=True)
-        if "ema" in ck0 and "shadow" in ck0["ema"]:
-            with torch.no_grad():
-                for k, p in gen.named_parameters():
-                    if k in ck0["ema"]["shadow"]:
-                        p.copy_(ck0["ema"]["shadow"][k].to(device=p.device, dtype=p.dtype))
+        gen_sd = dict(ck0["gen"])
+        if "ema" in ck0 and ck0["ema"] is not None:
+            ema_raw = ck0["ema"]
+            shadow = ema_raw.get("shadow", ema_raw) if isinstance(ema_raw, dict) else None
+            assert isinstance(shadow, dict), f"Unexpected ema format in {o.init_ckpt}: {type(ema_raw)}"
+            param_names = {k for k, _ in gen.named_parameters()}
+            assert set(shadow.keys()) == param_names, (
+                f"EMA shadow keys mismatch in {o.init_ckpt}: "
+                f"missing={len(param_names - set(shadow.keys()))} extra={len(set(shadow.keys()) - param_names)}"
+            )
+            gen_sd.update(shadow)
+        gen.load_state_dict(gen_sd, strict=True)
         disc.load_state_dict(ck0["disc"], strict=True)
         if rank == 0:
             print(f"VOCODER_V2_INIT_CKPT (warm EMA gen + disc) {o.init_ckpt}", flush=True)
-    elif o.init_from:
+    if o.init_from:
         sd = safetensors.torch.load_file(o.init_from)
         cleaned = {k.removeprefix("vocos."): v for k, v in sd.items()}
         gen.load_state_dict(cleaned, strict=True)
         if rank == 0:
-            print(f"VOCODER_V2_INIT_FROM {o.init_from}", flush=True)
+            print(f"VOCODER_V2_INIT_FROM (override gen weights) {o.init_from}", flush=True)
 
     # Pre-encode fixed held-out GT validation panel on rank 0
     val_langs: list[str] = []
