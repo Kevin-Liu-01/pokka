@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import time
 from collections import Counter, defaultdict
@@ -27,7 +28,7 @@ from safetensors.numpy import load_file as load_np_safetensors
 from pokka.constants import V4_ROOT, V5_ROOT
 
 DEFAULT_MODEL_DIR = Path(
-    "/nobackup/autodelete/usr/bgubler7/pokka/assets/en_accent_classifier"
+    os.environ.get("POKKA_ACCENT_MODEL_DIR", "data/assets/en_accent_classifier")
 )
 DEFAULT_MIMI_PATH = Path("rc/assets/mimi.safetensors")
 

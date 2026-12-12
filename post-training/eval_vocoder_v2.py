@@ -26,10 +26,8 @@ from pokka.vocoder.models import (
     compute_hop_ripple,
 )
 
-DEFAULT_UTMOS_REPO = Path(
-    "/nobackup/autodelete/usr/bgubler7/pokka/eval/torch_cache/hub/tarepan_SpeechMOS_v1.2.0"
-)
-DEFAULT_TORCH_HOME = Path("/nobackup/autodelete/usr/bgubler7/pokka/eval/torch_cache")
+DEFAULT_TORCH_HOME = Path(os.environ.get("POKKA_EVAL_CACHE", "cache/torch_cache"))
+DEFAULT_UTMOS_REPO = DEFAULT_TORCH_HOME / "hub" / "tarepan_SpeechMOS_v1.2.0"
 
 
 @torch.inference_mode()

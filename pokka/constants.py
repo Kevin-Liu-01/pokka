@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 # Canonical 25-language order (indices 0..14 match Shared-15; 15..24 are Flagship-only).
@@ -81,11 +82,11 @@ V5_ASSETS_DIR = V5_DIR / "assets"
 V5_TOKENIZER_PATH = V5_DIR / "tokenizer-v5.json"
 V5_FRONTEND_PIN_PATH = V5_DIR / "frontend-pin.json"
 
-# Default dataset root (overridable via CLI `--data-root`).
+# Default dataset roots (overridable via env vars or CLI `--data-root`).
 V4_VOCAB_SIZE = 12000
 V4_TOKENIZER_PATH = Path("rc/multilingual_v4/tokenizer-12k.json")
-V4_ROOT = Path("/nobackup/autodelete/usr/bgubler7/pokka/multilingual25-v4-four")
-V5_ROOT = Path("/nobackup/autodelete/usr/bgubler7/pokka/multilingual25-v5-overlay")
+V4_ROOT = Path(os.environ.get("POKKA_V4_ROOT", "data/multilingual25-v4"))
+V5_ROOT = Path(os.environ.get("POKKA_V5_ROOT", "data/multilingual25-v5"))
 
 # Bundled permissive dictionary asset filenames inside V5_ASSETS_DIR.
 ASSET_FILES = {

@@ -1,6 +1,6 @@
 #!/bin/bash -l
 #SBATCH --job-name=pokka-mini-v5
-#SBATCH --account=ca65
+# Pass --account=<slurm_account> on sbatch CLI or set SBATCH_ACCOUNT.
 #SBATCH --partition=m13h
 #SBATCH --qos=gpu
 #SBATCH --nodes=1
@@ -10,15 +10,15 @@
 #SBATCH --mem=384G
 #SBATCH --time=06:00:00
 #SBATCH --signal=B:USR1@180
-#SBATCH --output=/home/bgubler7/dev/pokka-h200/pocket-tts/runs/rc-pokka-mini-v5/logs/mini-v5-%j.log
+#SBATCH --output=runs/rc-pokka-mini-v5/logs/mini-v5-%j.log
 set -euo pipefail
-cd /home/bgubler7/dev/pokka-h200/pocket-tts
-assets="${POKKA_V4_ASSETS_ROOT:-/nobackup/autodelete/usr/bgubler7/pokka/assets}"
+cd "${POKKA_REPO_ROOT:-$SLURM_SUBMIT_DIR}"
+assets="${POKKA_V4_ASSETS_ROOT:-${POKKA_SCRATCH_ROOT:-$PWD/scratch}/assets}"
 export PYTHONPATH="$PWD:$assets/v4_pkgs${PYTHONPATH:+:$PYTHONPATH}"
 export OMP_NUM_THREADS=4 TORCHINDUCTOR_COMPILE_THREADS=4
 export PYTORCH_ALLOC_CONF=expandable_segments:True
 export NCCL_IB_DISABLE=1 NCCL_NVLS_ENABLE=0
-export V5_ROOT=${V5_ROOT:-/nobackup/autodelete/usr/bgubler7/pokka/multilingual25-v5-overlay}
+export V5_ROOT=${V5_ROOT:-${POKKA_SCRATCH_ROOT:-$PWD/scratch}/multilingual25-v5-overlay}
 export TORCHINDUCTOR_CACHE_DIR="${TORCHINDUCTOR_CACHE_DIR:-$V5_ROOT/.inductor-cache}"
 export POKKA_G2PW_MODEL_DIR="${POKKA_G2PW_MODEL_DIR:-$assets/g2pw/G2PWModel_1.1}"
 export POKKA_G2PW_TOKENIZER_DIR="${POKKA_G2PW_TOKENIZER_DIR:-$assets/g2pw/bert-base-chinese}"
@@ -28,7 +28,7 @@ ulimit -n 65536 || true
 LAYERS=${1:-12}
 STEPS=${2:-50000}
 CFG=${3:-1.9}
-TEACHER=${4:-/home/bgubler7/dev/pokka-h200/pocket-tts/runs/rc-multilingual25-v5-anneal/model.safetensors}
+TEACHER=${4:-${POKKA_REPO_ROOT:-$PWD}/runs/rc-multilingual25-v5-anneal/model.safetensors}
 shift $(( $# < 4 ? $# : 4 ))
 
 run="$PWD/runs/rc-pokka-mini-v5/mini-v5-${LAYERS}l"

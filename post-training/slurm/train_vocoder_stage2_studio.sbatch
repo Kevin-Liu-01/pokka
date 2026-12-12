@@ -1,6 +1,6 @@
 #!/bin/bash -l
 #SBATCH --job-name=pokka-vocos-v2-s2
-#SBATCH --account=ca65
+# Pass --account=<slurm_account> on sbatch CLI or set SBATCH_ACCOUNT.
 #SBATCH --partition=cs3
 #SBATCH --qos=cs
 #SBATCH --nodes=1
@@ -10,24 +10,24 @@
 #SBATCH --mem=320G
 #SBATCH --time=04:00:00
 #SBATCH --signal=B:USR1@180
-#SBATCH --output=/home/bgubler7/dev/pokka-h200/pocket-tts/runs/rc-pokka-v5-vocoder-v2/logs/stage2-studio-%j.log
+#SBATCH --output=runs/rc-pokka-v5-vocoder-v2/logs/stage2-studio-%j.log
 set -euo pipefail
-cd /home/bgubler7/dev/pokka-h200/pocket-tts
-assets="${POKKA_V4_ASSETS_ROOT:-/nobackup/autodelete/usr/bgubler7/pokka/assets}"
+cd "${POKKA_REPO_ROOT:-$SLURM_SUBMIT_DIR}"
+assets="${POKKA_V4_ASSETS_ROOT:-${POKKA_SCRATCH_ROOT:-$PWD/scratch}/assets}"
 export PYTHONPATH="$PWD:$assets/v4_pkgs${PYTHONPATH:+:$PYTHONPATH}"
 export OMP_NUM_THREADS=4 TORCHINDUCTOR_COMPILE_THREADS=4
 export PYTORCH_ALLOC_CONF=expandable_segments:True
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 ulimit -n 65536 || true
 
-INIT_CKPT=${1:-/nobackup/autodelete/usr/bgubler7/pokka/vocos-v2/stage1-d640-l10-la2/latest.pt}
+INIT_CKPT=${1:-${POKKA_SCRATCH_ROOT:-$PWD/scratch}/vocos-v2/stage1-d640-l10-la2/latest.pt}
 STEPS=${2:-20000}
 RUN_SUBDIR=${3:-stage2-studio-polish}
 shift $(( $# < 3 ? $# : 3 ))
 
 run="$PWD/runs/rc-pokka-v5-vocoder-v2/${RUN_SUBDIR}"
-ckpt_dir="/nobackup/autodelete/usr/bgubler7/pokka/vocos-v2/${RUN_SUBDIR}"
-studio_manifest="/nobackup/autodelete/usr/bgubler7/pokka/vocos-v2/studio_manifest"
+ckpt_dir="${POKKA_SCRATCH_ROOT:-$PWD/scratch}/vocos-v2/${RUN_SUBDIR}"
+studio_manifest="${POKKA_SCRATCH_ROOT:-$PWD/scratch}/vocos-v2/studio_manifest"
 mkdir -p "$run" "$ckpt_dir" "$PWD/runs/rc-pokka-v5-vocoder-v2/logs"
 
 if ! test -f "$studio_manifest/manifest.json"; then

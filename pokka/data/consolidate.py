@@ -409,7 +409,7 @@ def consolidate_dataset(
 def main():
     p = argparse.ArgumentParser(description="Consolidate V5_ROOT + 27.9k fp32 shards -> 100 fp16 shards")
     p.add_argument("--src-root", default=str(V5_ROOT))
-    p.add_argument("--out-root", default="/home/bgubler7/pokka-dataset-v5")
+    p.add_argument("--out-root", default=os.environ.get("POKKA_DATASET_ROOT", "data/pokka-dataset-v5"))
     p.add_argument("--num-shards", type=int, default=100)
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--verify-samples", type=int, default=200)

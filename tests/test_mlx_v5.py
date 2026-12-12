@@ -28,7 +28,7 @@ from pokka.constants import (
     V5_TOKENIZER_PATH,
 )
 
-VOCOS_BEST = Path("/Users/bgub/code/pokka/outputs/pokka-v5-vocoder/vocos-v5-best.safetensors")
+VOCOS_BEST = Path(__file__).resolve().parent.parent / "outputs" / "pokka-v5-vocoder" / "vocos-v5-best.safetensors"
 
 
 def _build_and_save_toy_ckpt(

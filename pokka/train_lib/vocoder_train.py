@@ -11,7 +11,7 @@ Key upgrades over v1:
      weights (`mel=25, stft=3, phase=2, adv=1.5, fm=12` with layer-normalized FM).
 3. Disk hygiene:
    - Heavy checkpoints (`latest.pt`, periodic step safetensors) are written to `--ckpt-dir`
-     (e.g. `/nobackup/autodelete/usr/bgubler7/pokka/vocos-v2/<run>`).
+     (e.g. `$SCRATCH/pokka/vocos-v2/<run>`).
    - Permanent small artifacts (`vocos-v2-best.safetensors`, `config.json`, `metrics.jsonl`,
      compact val audio samples) are written to `--run` under `/home/.../runs/`.
 4. Stage 2 studio polish & calibrated latent-residual robustness:

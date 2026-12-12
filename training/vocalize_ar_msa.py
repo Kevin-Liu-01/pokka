@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sqlite3
 import sys
@@ -27,7 +28,7 @@ from pokka.constants import V4_ROOT, V5_ROOT
 from pokka.frontend import has_arabic_diacritics, strip_arabic_diacritics
 
 DEFAULT_CATT_DIR = Path(
-    "/nobackup/autodelete/usr/bgubler7/pokka/assets/catt_diacritizer"
+    os.environ.get("POKKA_CATT_DIR", "data/assets/catt_diacritizer")
 )
 
 # Contiguous runs of Arabic letters + spaces (processed cleanly by CATT while

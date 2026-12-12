@@ -6,8 +6,7 @@ ONLY studio/audiobook/TTS-recorded corpora (HiFiTTS-2 EN, CML-TTS DE/FR/ES/IT/PT
 OpenBible/ClArTTS AR, YoCPT RU, SYSPIN/RASA/OpenBible HI, Ukrainian-TTS UK, PhoAudiobook VI),
 optionally filtering validation candidates to high-UTMOS studio recordings.
 
-Writes compact indices to `--out-dir` (default `/nobackup/autodelete/usr/bgubler7/pokka/vocos-v2/studio_manifest`)
-so `/home/bgubler7` stays clean.
+Writes compact indices to `--out-dir` (default `$POKKA_DATA_ROOT/vocos-v2/studio_manifest`).
 """
 
 from __future__ import annotations
@@ -15,6 +14,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -24,7 +24,7 @@ import numpy as np
 import pyarrow.parquet as pq
 import soundfile as sf
 
-POKKA_DATA_ROOT = Path("/nobackup/autodelete/usr/bgubler7/pokka")
+POKKA_DATA_ROOT = Path(os.environ.get("POKKA_DATA_ROOT", "data/pokka"))
 
 STUDIO_PARQUET_SOURCES: dict[str, set[str]] = {
     "en": {"hifitts2"},
@@ -265,7 +265,7 @@ def main() -> None:
     p.add_argument(
         "--out-dir",
         type=Path,
-        default=Path("/nobackup/autodelete/usr/bgubler7/pokka/vocos-v2/studio_manifest"),
+        default=POKKA_DATA_ROOT / "vocos-v2" / "studio_manifest",
     )
     p.add_argument("--min-seconds", type=float, default=3.0)
     p.add_argument("--workers", type=int, default=16)

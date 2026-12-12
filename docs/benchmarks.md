@@ -1,6 +1,6 @@
 # Pokka 1.0 Benchmarks
 
-All release benchmarks were measured locally on an **Apple M4 Pro (48 GB)** at repository commit `25853a2` (with per-sentence chunking and zero-latency chunk-edge silence trimming enabled). Canonical machine-readable metrics live in `outputs/v5-release-benchmarks/benchmarks-release.json`.
+All release benchmarks were measured locally on an **Apple M4 Pro (48 GB)** with per-sentence chunking and zero-latency chunk-edge silence trimming enabled.
 
 - **MLX Inference Settings:** Q4 transformer, FP32 `flow_net` (`flow_fp16=False` is both cleaner and faster than FP16 on M4 Pro), Q8 **Pokka Vocos** (`0.34 ms/f`, `lookahead=2`), FP16 encoder-only Mimi, `mimi_chunk_frames=4`, `temp=0.25`.
 - **Scoring Stack:** `mlx-community/whisper-large-v3-turbo` (WER for space-delimited languages; CER for `ar, hi, ja, ko, th, vi, yue, zh` with `opencc` Traditional→Simplified normalization for `zh`/`yue`), **UTMOS22 strong** (`tarepan/SpeechMOS:v1.2.0`), and **`microsoft/wavlm-base-plus-sv`** cosine similarity for zero-shot speaker preservation.

@@ -377,7 +377,7 @@ def test_mlx_vocos_v2_parity_and_mini_runtime(tmp_path: Path) -> None:
             assert info["profile"]["ttfa_ms"] > 0.0
 
     # 5) Backwards compatibility with existing v1 canonical checkpoint
-    v1_path = Path("/Users/bgub/code/pokka/outputs/pokka-v5-vocoder/vocos-v5-best.safetensors")
+    v1_path = Path(__file__).resolve().parent.parent / "outputs" / "pokka-v5-vocoder" / "vocos-v5-best.safetensors"
     if v1_path.exists():
         v1_mlx = load_vocos_from_torch_safetensors(v1_path, q8=True)
         assert v1_mlx.lookahead_frames == 0

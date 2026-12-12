@@ -1,6 +1,6 @@
 #!/bin/bash -l
 #SBATCH --job-name=pokka-v5-overlay
-#SBATCH --account=ca65
+# Pass --account=<slurm_account> on sbatch CLI or set SBATCH_ACCOUNT.
 #SBATCH --partition=m13h,m13l
 #SBATCH --qos=gpu
 #SBATCH --nodes=1
@@ -9,14 +9,14 @@
 #SBATCH --cpus-per-task=44
 #SBATCH --mem=128G
 #SBATCH --time=02:00:00
-#SBATCH --output=/nobackup/autodelete/usr/bgubler7/pokka/multilingual25-v5-overlay/logs/overlay-%j.log
+#SBATCH --output=logs/overlay-%j.log
 set -euo pipefail
 
-V5_ROOT="${POKKA_V5_ROOT:-/nobackup/autodelete/usr/bgubler7/pokka/multilingual25-v5-overlay}"
+V5_ROOT="${POKKA_V5_ROOT:-${POKKA_SCRATCH_ROOT:-$PWD/scratch}/multilingual25-v5-overlay}"
 mkdir -p "${V5_ROOT}/logs"
-cd /home/bgubler7/dev/pokka-h200/pocket-tts
+cd "${POKKA_REPO_ROOT:-$SLURM_SUBMIT_DIR}"
 
-assets="${POKKA_V4_ASSETS_ROOT:-/nobackup/autodelete/usr/bgubler7/pokka/assets}"
+assets="${POKKA_V4_ASSETS_ROOT:-${POKKA_SCRATCH_ROOT:-$PWD/scratch}/assets}"
 nvidia_libs=$(.venv/bin/python -c 'import glob, os; print(":".join(sorted(set(os.path.dirname(p) for p in glob.glob(".venv/lib/python*/site-packages/nvidia/*/lib/*.so*")))))')
 export LD_LIBRARY_PATH="${nvidia_libs}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export PYTHONPATH="$PWD:$assets/v4_gpu_pkgs:$assets/v4_pkgs${PYTHONPATH:+:$PYTHONPATH}"
