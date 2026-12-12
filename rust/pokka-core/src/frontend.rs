@@ -793,7 +793,9 @@ impl PokkaFrontend {
         ids
     }
 
-    /// Split long text into natural `<= max_tokens` chunks (sentence-aware, protecting abbreviations).
+    /// Split long text into natural per-sentence `<= max_tokens` chunks (protecting abbreviations).
+    /// Only merges ultra-short interjections (`< 10` tokens, e.g. "Hi.", "Yes.") so the model
+    /// stays inside its single-sentence training distribution with crisp inter-sentence pacing.
     pub fn split_text_for_tts(
         &self,
         text: &str,
@@ -801,6 +803,7 @@ impl PokkaFrontend {
         variety: Option<&str>,
         max_tokens: usize,
     ) -> Vec<(String, bool)> {
+        const MIN_TOKENS_PER_CHUNK: usize = 10;
         let mut chunks = Vec::new();
         let paragraphs: Vec<&str> = text
             .split('\n')
@@ -811,22 +814,36 @@ impl PokkaFrontend {
             let is_last_para = p_idx + 1 == paragraphs.len();
             let sents = split_sentences(para);
             let mut cur = String::new();
-            let mut para_chunks = Vec::new();
+            let mut para_chunks: Vec<String> = Vec::new();
             for s in sents {
-                let cand = if cur.is_empty() {
-                    s.clone()
+                if cur.is_empty() {
+                    cur = s;
+                } else if self.encode(language, &cur, variety).len() < MIN_TOKENS_PER_CHUNK {
+                    let cand = format!("{cur} {s}");
+                    if self.encode(language, &cand, variety).len() <= max_tokens {
+                        cur = cand;
+                    } else {
+                        para_chunks.push(cur);
+                        cur = s;
+                    }
                 } else {
-                    format!("{cur} {s}")
-                };
-                if !cur.is_empty() && self.encode(language, &cand, variety).len() > max_tokens {
                     para_chunks.push(cur);
                     cur = s;
-                } else {
-                    cur = cand;
                 }
             }
             if !cur.is_empty() {
-                para_chunks.push(cur);
+                if let Some(prev) = para_chunks.last_mut() {
+                    if self.encode(language, &cur, variety).len() < MIN_TOKENS_PER_CHUNK {
+                        let cand = format!("{prev} {cur}");
+                        if self.encode(language, &cand, variety).len() <= max_tokens {
+                            *prev = cand;
+                            cur.clear();
+                        }
+                    }
+                }
+                if !cur.is_empty() {
+                    para_chunks.push(cur);
+                }
             }
             for (ci, c_text) in para_chunks.iter().enumerate() {
                 let is_para_end = (ci + 1 == para_chunks.len()) && !is_last_para;
@@ -1003,5 +1020,191 @@ pub fn apply_edge_fade(pcm: &mut [f32], fade_samples: usize) {
         let ramp = 0.5 - 0.5 * (std::f32::consts::PI * (i as f32) / ((k - 1) as f32)).cos();
         pcm[i] *= ramp;
         pcm[n - 1 - i] *= ramp;
+    }
+}
+
+fn apply_fade_in(pcm: &mut [f32], fade_samples: usize) {
+    let k = fade_samples.min(pcm.len() / 4);
+    if k <= 1 {
+        return;
+    }
+    for i in 0..k {
+        let ramp = 0.5 - 0.5 * (std::f32::consts::PI * (i as f32) / ((k - 1) as f32)).cos();
+        pcm[i] *= ramp;
+    }
+}
+
+fn apply_fade_out(pcm: &mut [f32], fade_samples: usize) {
+    let n = pcm.len();
+    let k = fade_samples.min(n / 4);
+    if k <= 1 {
+        return;
+    }
+    for i in 0..k {
+        let ramp = 0.5 - 0.5 * (std::f32::consts::PI * (i as f32) / ((k - 1) as f32)).cos();
+        pcm[n - 1 - i] *= ramp;
+    }
+}
+
+/// Trim dead leading and trailing silence from a synthesized 24 kHz chunk while keeping soft cushions.
+pub fn trim_chunk_silence(pcm: &[f32]) -> Vec<f32> {
+    const HOP: usize = 240; // 10 ms at 24 kHz
+    const LEAD_PAD: usize = 720; // 30 ms
+    const TRAIL_PAD: usize = 1200; // 50 ms
+    const ABS_THR: f32 = 0.005;
+    const REL_THR: f32 = 0.015;
+
+    let n = pcm.len();
+    let n_frames = n / HOP;
+    if n_frames == 0 {
+        return pcm.to_vec();
+    }
+    let mut rms = Vec::with_capacity(n_frames);
+    let mut peak = 0.0f32;
+    for f in 0..n_frames {
+        let sl = &pcm[f * HOP..(f + 1) * HOP];
+        let mut s = 0.0f32;
+        for &x in sl {
+            s += x * x;
+        }
+        let r = (s / HOP as f32).sqrt();
+        if r > peak {
+            peak = r;
+        }
+        rms.push(r);
+    }
+    let thr = ABS_THR.max(peak * REL_THR);
+    let first = match rms.iter().position(|&r| r > thr) {
+        Some(idx) => idx,
+        None => return pcm.to_vec(),
+    };
+    let last = rms.iter().rposition(|&r| r > thr).unwrap_or(first);
+    let start = (first * HOP).saturating_sub(LEAD_PAD);
+    let end = ((last + 1) * HOP + TRAIL_PAD).min(n);
+    if start >= end {
+        return pcm.to_vec();
+    }
+    pcm[start..end].to_vec()
+}
+
+/// Zero-latency streaming silence trimmer for a single synthesized chunk.
+/// Drops leading dead air (keeping a 30 ms onset cushion) and holds only trailing silence
+/// until either speech resumes (flushed verbatim) or the chunk ends (trimmed to 50 ms + fade-out).
+pub struct StreamSilenceTrimmer {
+    fade_samples: usize,
+    started: bool,
+    lead_ring: Vec<f32>,
+    pending_tail: Vec<f32>,
+}
+
+impl StreamSilenceTrimmer {
+    const HOP: usize = 240;
+    const LEAD_PAD: usize = 720;
+    const TRAIL_PAD: usize = 1200;
+    const THR: f32 = 0.005;
+
+    pub fn new(fade_samples: usize) -> Self {
+        Self {
+            fade_samples,
+            started: false,
+            lead_ring: Vec::new(),
+            pending_tail: Vec::new(),
+        }
+    }
+
+    pub fn push(&mut self, pcm: &[f32]) -> Option<Vec<f32>> {
+        if pcm.is_empty() {
+            return None;
+        }
+        let n_frames = pcm.len() / Self::HOP;
+        let mut first_act: Option<usize> = None;
+        let mut last_act: Option<usize> = None;
+        if n_frames > 0 {
+            for f in 0..n_frames {
+                let sl = &pcm[f * Self::HOP..(f + 1) * Self::HOP];
+                let mut s = 0.0f32;
+                for &x in sl {
+                    s += x * x;
+                }
+                if (s / Self::HOP as f32).sqrt() > Self::THR {
+                    if first_act.is_none() {
+                        first_act = Some(f);
+                    }
+                    last_act = Some(f);
+                }
+            }
+        } else {
+            let s: f32 = pcm.iter().map(|x| x * x).sum();
+            if (s / pcm.len() as f32).sqrt() > Self::THR {
+                first_act = Some(0);
+                last_act = Some(0);
+            }
+        }
+
+        if !self.started {
+            let Some(fa) = first_act else {
+                self.lead_ring.extend_from_slice(pcm);
+                if self.lead_ring.len() > Self::LEAD_PAD {
+                    let drop = self.lead_ring.len() - Self::LEAD_PAD;
+                    self.lead_ring.drain(0..drop);
+                }
+                return None;
+            };
+            self.started = true;
+            let la = last_act.unwrap_or(fa);
+            let first_pos = fa * Self::HOP;
+            let last_end = if n_frames > 0 {
+                ((la + 1) * Self::HOP).min(pcm.len())
+            } else {
+                pcm.len()
+            };
+            let mut combined = std::mem::take(&mut self.lead_ring);
+            let lead_len = combined.len();
+            combined.extend_from_slice(&pcm[..last_end]);
+            let start_idx = (lead_len + first_pos).saturating_sub(Self::LEAD_PAD);
+            let mut out = combined[start_idx..].to_vec();
+            if self.fade_samples > 0 {
+                apply_fade_in(&mut out, self.fade_samples);
+            }
+            self.pending_tail.clear();
+            self.pending_tail.extend_from_slice(&pcm[last_end..]);
+            return if out.is_empty() { None } else { Some(out) };
+        }
+
+        match last_act {
+            None => {
+                self.pending_tail.extend_from_slice(pcm);
+                None
+            }
+            Some(la) => {
+                let last_end = if n_frames > 0 {
+                    ((la + 1) * Self::HOP).min(pcm.len())
+                } else {
+                    pcm.len()
+                };
+                let mut out = std::mem::take(&mut self.pending_tail);
+                out.extend_from_slice(&pcm[..last_end]);
+                self.pending_tail.extend_from_slice(&pcm[last_end..]);
+                if out.is_empty() { None } else { Some(out) }
+            }
+        }
+    }
+
+    pub fn finish(mut self) -> Option<Vec<f32>> {
+        if self.started {
+            if self.pending_tail.is_empty() {
+                return None;
+            }
+            let keep = self.pending_tail.len().min(Self::TRAIL_PAD);
+            let mut out = self.pending_tail[..keep].to_vec();
+            if self.fade_samples > 0 {
+                apply_fade_out(&mut out, self.fade_samples);
+            }
+            Some(out)
+        } else if !self.lead_ring.is_empty() {
+            Some(std::mem::take(&mut self.lead_ring))
+        } else {
+            None
+        }
     }
 }

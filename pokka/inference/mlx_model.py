@@ -157,11 +157,15 @@ def split_text_for_tts(
     encode_fn: Callable[[str], list[int] | np.ndarray],
     *,
     max_tokens: int = 280,
+    split_by_sentence: bool = True,
+    min_tokens_per_chunk: int = 10,
 ) -> list[tuple[str, bool]]:
     """Split arbitrary-length text into natural <=`max_tokens` chunks for skip-free streaming TTS.
 
-    Returns list of `(chunk_text, is_paragraph_end)` pairs. Keeps every chunk inside the model's
-    in-distribution prefix window (~10–20 s per chunk) for 0% skips and constant low TTFA.
+    Returns list of `(chunk_text, is_paragraph_end)` pairs. When `split_by_sentence=True`
+    (default), keeps one sentence per chunk — only merging ultra-short interjections below
+    `min_tokens_per_chunk` (e.g. "Hi.", "Yes.") — so the model stays in its single-sentence
+    training distribution, avoids multi-sentence pause drift/stalls, and minimizes TTFA.
     """
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n+|\n+", text) if p.strip()]
     chunks: list[tuple[str, bool]] = []
@@ -172,21 +176,78 @@ def split_text_for_tts(
             units.extend(_split_long_unit(sent, encode_fn, max_tokens))
         if not units:
             continue
-        cur = ""
         para_chunks: list[str] = []
-        for u in units:
-            cand = f"{cur} {u}".strip() if cur else u
-            if cur and len(encode_fn(cand)) > max_tokens:
+        if split_by_sentence:
+            cur = ""
+            for u in units:
+                if not cur:
+                    cur = u
+                elif len(encode_fn(cur)) < min_tokens_per_chunk:
+                    cand = f"{cur} {u}"
+                    if len(encode_fn(cand)) <= max_tokens:
+                        cur = cand
+                    else:
+                        para_chunks.append(cur)
+                        cur = u
+                else:
+                    para_chunks.append(cur)
+                    cur = u
+            if cur:
+                if (
+                    para_chunks
+                    and len(encode_fn(cur)) < min_tokens_per_chunk
+                    and len(encode_fn(f"{para_chunks[-1]} {cur}")) <= max_tokens
+                ):
+                    para_chunks[-1] = f"{para_chunks[-1]} {cur}"
+                else:
+                    para_chunks.append(cur)
+        else:
+            cur = ""
+            for u in units:
+                cand = f"{cur} {u}".strip() if cur else u
+                if cur and len(encode_fn(cand)) > max_tokens:
+                    para_chunks.append(cur)
+                    cur = u
+                else:
+                    cur = cand
+            if cur:
                 para_chunks.append(cur)
-                cur = u
-            else:
-                cur = cand
-        if cur:
-            para_chunks.append(cur)
         for c_idx, c_text in enumerate(para_chunks):
             is_para_end = (c_idx == len(para_chunks) - 1) and not is_last_para
             chunks.append((c_text, is_para_end))
     return chunks
+
+
+def _trim_chunk_silence(
+    pcm: np.ndarray,
+    *,
+    sample_rate: int = 24000,
+    abs_threshold: float = 0.005,
+    rel_threshold: float = 0.015,
+    lead_pad_ms: float = 30.0,
+    trail_pad_ms: float = 50.0,
+    hop_ms: float = 10.0,
+) -> np.ndarray:
+    """Trim dead leading and trailing silence from a synthesized chunk while preserving soft edges."""
+    n = len(pcm)
+    hop = max(1, round(sample_rate * hop_ms / 1000.0))
+    n_frames = n // hop
+    if n_frames == 0:
+        return pcm
+    framed = pcm[: n_frames * hop].reshape(n_frames, hop)
+    rms = np.sqrt(np.mean(framed * framed, axis=1))
+    peak = float(rms.max())
+    thr = max(abs_threshold, peak * rel_threshold)
+    active = np.flatnonzero(rms > thr)
+    if len(active) == 0:
+        return pcm
+    lead_pad = round(sample_rate * lead_pad_ms / 1000.0)
+    trail_pad = round(sample_rate * trail_pad_ms / 1000.0)
+    start = max(0, int(active[0]) * hop - lead_pad)
+    end = min(n, (int(active[-1]) + 1) * hop + trail_pad)
+    if start >= end:
+        return pcm
+    return pcm[start:end]
 
 
 def _apply_edge_fade(pcm: np.ndarray, fade_samples: int) -> np.ndarray:
@@ -199,6 +260,24 @@ def _apply_edge_fade(pcm: np.ndarray, fade_samples: int) -> np.ndarray:
     ramp = 0.5 - 0.5 * np.cos(np.linspace(0.0, np.pi, k, dtype=np.float32))
     out[:k] *= ramp
     out[-k:] *= ramp[::-1]
+    return out
+
+
+def _apply_fade_in(pcm: np.ndarray, fade_samples: int) -> np.ndarray:
+    k = min(fade_samples, len(pcm) // 4)
+    if k <= 1:
+        return pcm
+    out = pcm.copy()
+    out[:k] *= 0.5 - 0.5 * np.cos(np.linspace(0.0, np.pi, k, dtype=np.float32))
+    return out
+
+
+def _apply_fade_out(pcm: np.ndarray, fade_samples: int) -> np.ndarray:
+    k = min(fade_samples, len(pcm) // 4)
+    if k <= 1:
+        return pcm
+    out = pcm.copy()
+    out[-k:] *= 0.5 + 0.5 * np.cos(np.linspace(0.0, np.pi, k, dtype=np.float32))
     return out
 
 
@@ -1032,21 +1111,35 @@ class PokkaMiniMLX(nn.Module):
         frontend: Any,
         variety: str | None = None,
         max_tokens_per_chunk: int = 280,
-        pause_seconds: float = 0.16,
-        paragraph_pause_seconds: float = 0.35,
+        split_by_sentence: bool = True,
+        min_tokens_per_chunk: int = 10,
+        trim_silence: bool = True,
+        pause_seconds: float = 0.22,
+        paragraph_pause_seconds: float = 0.45,
         fade_ms: float = 5.0,
         seed: int = 470,
         chunk_info_out: list[dict[str, Any]] | None = None,
         **stream_kwargs,
     ) -> Iterator[np.ndarray]:
-        """Stream arbitrary-length text (paragraphs, articles, books) with automatic sentence chunking.
+        """Stream arbitrary-length text (paragraphs, articles, books) with per-sentence chunking.
 
-        Each chunk stays <= `max_tokens_per_chunk` (default 280 tokens, well inside Pokka v5's
-        in-distribution prefix window) for 0% skipped words, constant ~35 ms TTFA, and constant RT.
+        Each sentence stays <= `max_tokens_per_chunk` (default 280 tokens, well inside Pokka v5's
+        in-distribution prefix window) with dead leading/trailing silence trimmed per chunk for
+        0% skipped words, crisp inter-sentence pacing, and constant low TTFA.
         """
         encode_fn = lambda s: frontend.encode(language, s, variety=variety)
-        plan = split_text_for_tts(text, encode_fn, max_tokens=max_tokens_per_chunk)
+        plan = split_text_for_tts(
+            text,
+            encode_fn,
+            max_tokens=max_tokens_per_chunk,
+            split_by_sentence=split_by_sentence,
+            min_tokens_per_chunk=min_tokens_per_chunk,
+        )
         fade_samples = max(0, round(fade_ms * 24.0))
+        hop = 240  # 10 ms at 24 kHz
+        sil_thr = 0.005
+        lead_pad = 720   # 30 ms onset cushion
+        trail_pad = 1200  # 50 ms release cushion
         if "mimi_chunk_frames" not in stream_kwargs:
             stream_kwargs = {**stream_kwargs, "mimi_chunk_frames": 4}
 
@@ -1054,24 +1147,79 @@ class PokkaMiniMLX(nn.Module):
             tok_ids = encode_fn(chunk_text)
             prof: dict[str, float] = {}
             t_c = time.perf_counter()
-            pieces: list[np.ndarray] = []
-            for pcm, _logit in self.stream_audio(
-                tok_ids,
-                voice_latents,
-                seed=seed + c_idx,
-                profile_out=prof,
-                **stream_kwargs,
-            ):
-                pieces.append(pcm)
-                if len(pieces) == 1 and fade_samples > 0:
-                    # Apply gentle fade-in on first piece for immediate streaming output
-                    k = min(fade_samples, len(pcm) // 4)
-                    if k > 1:
-                        pcm = pcm.copy()
-                        pcm[:k] *= 0.5 - 0.5 * np.cos(np.linspace(0.0, np.pi, k, dtype=np.float32))
-                yield pcm
+            total_samples = 0
 
-            total_samples = sum(len(p) for p in pieces)
+            if not trim_silence:
+                first_piece = True
+                for pcm, _logit in self.stream_audio(
+                    tok_ids,
+                    voice_latents,
+                    seed=seed + c_idx,
+                    profile_out=prof,
+                    **stream_kwargs,
+                ):
+                    if first_piece and fade_samples > 0:
+                        pcm = _apply_fade_in(pcm, fade_samples)
+                        first_piece = False
+                    total_samples += len(pcm)
+                    yield pcm
+            else:
+                started = False
+                lead_ring = np.empty(0, dtype=np.float32)
+                pending_tail = np.empty(0, dtype=np.float32)
+                for pcm, _logit in self.stream_audio(
+                    tok_ids,
+                    voice_latents,
+                    seed=seed + c_idx,
+                    profile_out=prof,
+                    **stream_kwargs,
+                ):
+                    n_f = len(pcm) // hop
+                    if n_f > 0:
+                        framed = pcm[: n_f * hop].reshape(n_f, hop)
+                        rms = np.sqrt(np.mean(framed * framed, axis=1))
+                        active = np.flatnonzero(rms > sil_thr)
+                    else:
+                        active = np.array([0]) if (len(pcm) > 0 and float(np.sqrt(np.mean(pcm * pcm))) > sil_thr) else np.empty(0, dtype=np.int64)
+
+                    if not started:
+                        if len(active) == 0:
+                            lead_ring = np.concatenate([lead_ring, pcm])[-lead_pad:] if len(lead_ring) else pcm[-lead_pad:]
+                            continue
+                        started = True
+                        first_pos = int(active[0]) * hop
+                        last_end = min(len(pcm), (int(active[-1]) + 1) * hop) if n_f > 0 else len(pcm)
+                        combined = np.concatenate([lead_ring, pcm]) if len(lead_ring) else pcm
+                        start_idx = max(0, len(lead_ring) + first_pos - lead_pad)
+                        end_idx = len(lead_ring) + last_end
+                        out_pcm = _apply_fade_in(combined[start_idx:end_idx], fade_samples) if fade_samples > 0 else combined[start_idx:end_idx]
+                        lead_ring = np.empty(0, dtype=np.float32)
+                        pending_tail = pcm[last_end:]
+                        if len(out_pcm):
+                            total_samples += len(out_pcm)
+                            yield out_pcm
+                    else:
+                        if len(active) == 0:
+                            pending_tail = np.concatenate([pending_tail, pcm]) if len(pending_tail) else pcm
+                        else:
+                            last_end = min(len(pcm), (int(active[-1]) + 1) * hop) if n_f > 0 else len(pcm)
+                            out_pcm = np.concatenate([pending_tail, pcm[:last_end]]) if len(pending_tail) else pcm[:last_end]
+                            pending_tail = pcm[last_end:]
+                            if len(out_pcm):
+                                total_samples += len(out_pcm)
+                                yield out_pcm
+
+                if started:
+                    if len(pending_tail):
+                        tail_out = pending_tail[:trail_pad]
+                        if fade_samples > 0:
+                            tail_out = _apply_fade_out(tail_out, fade_samples)
+                        total_samples += len(tail_out)
+                        yield tail_out
+                elif len(lead_ring):
+                    total_samples += len(lead_ring)
+                    yield lead_ring
+
             if chunk_info_out is not None:
                 chunk_info_out.append(
                     {
@@ -1098,15 +1246,24 @@ class PokkaMiniMLX(nn.Module):
         frontend: Any,
         variety: str | None = None,
         max_tokens_per_chunk: int = 280,
-        pause_seconds: float = 0.16,
-        paragraph_pause_seconds: float = 0.35,
+        split_by_sentence: bool = True,
+        min_tokens_per_chunk: int = 10,
+        trim_silence: bool = True,
+        pause_seconds: float = 0.22,
+        paragraph_pause_seconds: float = 0.45,
         fade_ms: float = 5.0,
         seed: int = 470,
         **stream_kwargs,
     ) -> tuple[np.ndarray, dict[str, Any]]:
-        """Synthesize arbitrary-length text with sentence chunking, click-free edges, and metadata."""
+        """Synthesize arbitrary-length text with per-sentence chunking, edge trimming, and metadata."""
         encode_fn = lambda s: frontend.encode(language, s, variety=variety)
-        plan = split_text_for_tts(text, encode_fn, max_tokens=max_tokens_per_chunk)
+        plan = split_text_for_tts(
+            text,
+            encode_fn,
+            max_tokens=max_tokens_per_chunk,
+            split_by_sentence=split_by_sentence,
+            min_tokens_per_chunk=min_tokens_per_chunk,
+        )
         fade_samples = max(0, round(fade_ms * 24.0))
 
         t0 = time.perf_counter()
@@ -1126,13 +1283,15 @@ class PokkaMiniMLX(nn.Module):
             if ttfa_ms is None:
                 ttfa_ms = float(info_c["profile"].get("ttfa_ms", 0.0))
             if len(wav_c):
+                if trim_silence:
+                    wav_c = _trim_chunk_silence(wav_c)
                 all_parts.append(_apply_edge_fade(wav_c, fade_samples))
             chunk_infos.append(
                 {
                     "chunk_index": c_idx,
                     "text": chunk_text,
                     "tokens": len(tok_ids),
-                    "seconds": float(info_c["seconds"]),
+                    "seconds": len(wav_c) / 24000.0,
                     "hit_cap": bool(info_c["hit_cap"]),
                     "elapsed_s": time.perf_counter() - t_c,
                     "profile": info_c["profile"],

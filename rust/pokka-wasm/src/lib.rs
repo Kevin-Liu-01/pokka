@@ -1,6 +1,6 @@
 use js_sys::{Float32Array, Function};
 use pokka_core::transformer::KvCache;
-use pokka_core::{apply_edge_fade, GenParams, PokkaFrontend, PokkaModel};
+use pokka_core::{apply_edge_fade, trim_chunk_silence, GenParams, PokkaFrontend, PokkaModel, StreamSilenceTrimmer};
 #[cfg(feature = "webgpu")]
 use pokka_core::WgpuEngine;
 use wasm_bindgen::prelude::*;
@@ -132,14 +132,22 @@ impl PokkaWasm {
                 seed: seed as u64 + ci as u64,
                 ..GenParams::default()
             };
+            let mut trimmer = StreamSilenceTrimmer::new(120);
             let st = self.model.stream_tokens(&toks, v_lat, v_frames, &params, None, |pcm| {
-                total_samples += pcm.len();
-                let arr = Float32Array::from(pcm);
-                let _ = on_chunk.call1(&JsValue::NULL, &arr);
+                if let Some(trimmed) = trimmer.push(pcm) {
+                    total_samples += trimmed.len();
+                    let arr = Float32Array::from(trimmed.as_slice());
+                    let _ = on_chunk.call1(&JsValue::NULL, &arr);
+                }
             });
+            if let Some(tail) = trimmer.finish() {
+                total_samples += tail.len();
+                let arr = Float32Array::from(tail.as_slice());
+                let _ = on_chunk.call1(&JsValue::NULL, &arr);
+            }
             total_steps += st.steps;
             if ci + 1 < n_chunks {
-                let gap = if is_para { 8400 } else { 3840 };
+                let gap = if is_para { 10800 } else { 5280 };
                 let zeros = vec![0.0f32; gap];
                 total_samples += gap;
                 let arr = Float32Array::from(zeros.as_slice());
@@ -178,11 +186,12 @@ impl PokkaWasm {
                 seed: seed as u64 + ci as u64,
                 ..GenParams::default()
             };
-            let (mut wav, _) = self.model.synthesize_tokens(&toks, v_lat, v_frames, &params, None);
+            let (wav_raw, _) = self.model.synthesize_tokens(&toks, v_lat, v_frames, &params, None);
+            let mut wav = trim_chunk_silence(&wav_raw);
             apply_edge_fade(&mut wav, 120);
             out.extend_from_slice(&wav);
             if ci + 1 < n_chunks {
-                out.resize(out.len() + if is_para { 8400 } else { 3840 }, 0.0);
+                out.resize(out.len() + if is_para { 10800 } else { 5280 }, 0.0);
             }
         }
         Ok(Float32Array::from(out.as_slice()))
@@ -265,6 +274,7 @@ impl PokkaWasm {
             let std_dev = temp.max(0.0).sqrt();
             let mut eos_trigger: Option<usize> = None;
             let mut first_emitted = false;
+            let mut trimmer = StreamSilenceTrimmer::new(120);
 
             for step in 0..300usize {
                 if let Some(et) = eos_trigger {
@@ -297,9 +307,11 @@ impl PokkaWasm {
                     buffered = 0;
                     if !pcm.is_empty() {
                         first_emitted = true;
-                        total_samples += pcm.len();
-                        let arr = Float32Array::from(pcm.as_slice());
-                        let _ = on_chunk.call1(&JsValue::NULL, &arr);
+                        if let Some(trimmed) = trimmer.push(&pcm) {
+                            total_samples += trimmed.len();
+                            let arr = Float32Array::from(trimmed.as_slice());
+                            let _ = on_chunk.call1(&JsValue::NULL, &arr);
+                        }
                     }
                 }
             }
@@ -309,19 +321,28 @@ impl PokkaWasm {
                     .vocos
                     .decode_step(&denorm_buf, buffered, &mut vocos_state);
                 if !pcm.is_empty() {
-                    total_samples += pcm.len();
-                    let arr = Float32Array::from(pcm.as_slice());
-                    let _ = on_chunk.call1(&JsValue::NULL, &arr);
+                    if let Some(trimmed) = trimmer.push(&pcm) {
+                        total_samples += trimmed.len();
+                        let arr = Float32Array::from(trimmed.as_slice());
+                        let _ = on_chunk.call1(&JsValue::NULL, &arr);
+                    }
                 }
             }
             let tail = self.model.vocos.flush(&mut vocos_state);
             if !tail.is_empty() {
-                total_samples += tail.len();
-                let arr = Float32Array::from(tail.as_slice());
+                if let Some(trimmed) = trimmer.push(&tail) {
+                    total_samples += trimmed.len();
+                    let arr = Float32Array::from(trimmed.as_slice());
+                    let _ = on_chunk.call1(&JsValue::NULL, &arr);
+                }
+            }
+            if let Some(rem) = trimmer.finish() {
+                total_samples += rem.len();
+                let arr = Float32Array::from(rem.as_slice());
                 let _ = on_chunk.call1(&JsValue::NULL, &arr);
             }
             if ci + 1 < n_chunks {
-                let gap = if is_para { 8400 } else { 3840 };
+                let gap = if is_para { 10800 } else { 5280 };
                 let zeros = vec![0.0f32; gap];
                 total_samples += gap;
                 let arr = Float32Array::from(zeros.as_slice());

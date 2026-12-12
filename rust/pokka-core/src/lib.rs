@@ -11,7 +11,7 @@ pub mod vocos;
 pub mod wgpu_backend;
 
 pub use config::BundleConfig;
-pub use frontend::{apply_edge_fade, PokkaFrontend};
+pub use frontend::{apply_edge_fade, trim_chunk_silence, PokkaFrontend, StreamSilenceTrimmer};
 pub use model::{GenParams, GenStats, PokkaModel};
 #[cfg(any(feature = "wgpu-gpu", feature = "wgpu-web"))]
 pub use wgpu_backend::WgpuEngine;

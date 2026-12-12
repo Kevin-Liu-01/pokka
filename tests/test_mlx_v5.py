@@ -400,6 +400,57 @@ def test_split_text_for_tts_and_generate_text(tmp_path: Path):
     assert len(streamed) >= 3 and all(np.isfinite(x).all() for x in streamed)
 
 
+def test_per_sentence_splitting_and_silence_trimming():
+    from pokka.inference.mlx_model import _trim_chunk_silence
+
+    def enc(s: str) -> list[int]:
+        return [1] * (len(s.split()) * 4 + 2)
+
+    # Normal sentences stay separate even well under max_tokens=280
+    chunks = split_text_for_tts(
+        "Welcome to Pokka. This is a second sentence with plenty of room.",
+        enc,
+        max_tokens=280,
+    )
+    assert [c for c, _ in chunks] == [
+        "Welcome to Pokka.",
+        "This is a second sentence with plenty of room.",
+    ]
+
+    # Ultra-short interjection (<10 tokens) merges cleanly into neighbor
+    merged = split_text_for_tts("Hi. Welcome to Pokka.", enc, max_tokens=280)
+    assert [c for c, _ in merged] == ["Hi. Welcome to Pokka."]
+
+    # Trailing ultra-short interjection merges into previous sentence
+    merged_tail = split_text_for_tts("He looked up quickly. No.", enc, max_tokens=280)
+    assert [c for c, _ in merged_tail] == ["He looked up quickly. No."]
+
+    # Opt-out split_by_sentence=False preserves greedy multi-sentence packing
+    packed = split_text_for_tts(
+        "Welcome to Pokka. This is a second sentence.",
+        enc,
+        max_tokens=280,
+        split_by_sentence=False,
+    )
+    assert len(packed) == 1
+
+    # _trim_chunk_silence strips dead lead/trail while preserving internal pauses and cushions
+    sr = 24000
+    lead = np.zeros(int(0.45 * sr), dtype=np.float32)
+    tone1 = (0.2 * np.sin(np.linspace(0, 40 * np.pi, int(0.30 * sr)))).astype(np.float32)
+    mid_pause = np.zeros(int(0.25 * sr), dtype=np.float32)
+    tone2 = (0.2 * np.sin(np.linspace(0, 40 * np.pi, int(0.30 * sr)))).astype(np.float32)
+    trail = np.zeros(int(0.55 * sr), dtype=np.float32)
+    raw = np.concatenate([lead, tone1, mid_pause, tone2, trail])
+    trimmed = _trim_chunk_silence(raw)
+    # Expected: 30ms lead pad + 300ms + 250ms internal pause + 300ms + 50ms trail pad = 930ms
+    assert 0.90 * sr <= len(trimmed) <= 0.96 * sr
+
+    # All-silent input is never emptied
+    silent = np.zeros(2400, dtype=np.float32)
+    assert len(_trim_chunk_silence(silent)) == len(silent)
+
+
 def test_mlx_v5_bundle_voices_and_vocos_v2(tmp_path: Path):
     import json
     import pytest

@@ -1,5 +1,5 @@
 use numpy::{PyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
-use pokka_core::{apply_edge_fade, GenParams, GenStats, PokkaFrontend, PokkaModel};
+use pokka_core::{apply_edge_fade, trim_chunk_silence, GenParams, GenStats, PokkaFrontend, PokkaModel};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -120,7 +120,7 @@ impl PyPokkaEngine {
                     seed: seed + ci as u64,
                     ..GenParams::default()
                 };
-                let (mut w, st) = self
+                let (w_raw, st) = self
                     .model
                     .synthesize_tokens(&toks, &v_copy, v_frames, &params, None);
                 if ci == 0 {
@@ -130,10 +130,11 @@ impl PyPokkaEngine {
                 total_steps += st.steps;
                 dec_sum += st.decode_ms_per_step * st.steps as f64;
                 voc_sum += st.vocos_ms_per_step * st.steps as f64;
+                let mut w = trim_chunk_silence(&w_raw);
                 apply_edge_fade(&mut w, 120);
                 all_wav.extend_from_slice(&w);
                 if ci + 1 < n_chunks {
-                    let gap = if is_para { 8400 } else { 3840 };
+                    let gap = if is_para { 10800 } else { 5280 };
                     all_wav.resize(all_wav.len() + gap, 0.0);
                 }
             }
