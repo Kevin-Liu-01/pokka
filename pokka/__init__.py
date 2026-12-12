@@ -1,4 +1,4 @@
-"""Pokka v5 — compact, fast, streaming 25-language TTS."""
+"""Pokka — compact, fast, streaming 25-language TTS."""
 
 from pokka.constants import LANGUAGES, VARIETIES, V5_VOCAB_SIZE
 from pokka.frontend import PokkaV5Frontend, clean_text, normalize_text

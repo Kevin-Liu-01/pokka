@@ -1,4 +1,4 @@
-# Pokka v5 Studio Voice Presets — License & Attribution
+# Pokka 1.0 Studio Voice Presets — License & Attribution
 
 All 40 built-in voice presets are derived strictly from **real human studio/restored recordings** under **commercial-safe permissive licenses** (`CC0-1.0`, `CC-BY-4.0`, `Apache-2.0`). Zero `CC-BY-NC`, zero `CC-BY-SA`, and zero synthetic reference voices are included.
 

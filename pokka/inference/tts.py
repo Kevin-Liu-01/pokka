@@ -12,16 +12,24 @@ from pokka.frontend import PokkaV5Frontend
 from pokka.inference.mlx_model import PokkaMiniMLX, load_mini_mlx_package
 
 _HF_SUBFOLDERS = {
-    "flagship": "pokka-v5-421m-mlx-q4",
-    "421m": "pokka-v5-421m-mlx-q4",
-    "mini": "pokka-mini-v5-12l-mlx-q4",
-    "mini-12l": "pokka-mini-v5-12l-mlx-q4",
-    "12l": "pokka-mini-v5-12l-mlx-q4",
+    "pokka": "pokka-mlx-q4",
+    "default": "pokka-mlx-q4",
+    "flagship": "pokka-mlx-q4",
+    "421m": "pokka-mlx-q4",
+    "mini": "pokka-mini-mlx-q4",
+    "pokka-mini": "pokka-mini-mlx-q4",
+    "mini-12l": "pokka-mini-mlx-q4",
+    "12l": "pokka-mini-mlx-q4",
+}
+
+_LEGACY_LOCAL_SUBFOLDERS = {
+    "pokka-mlx-q4": "pokka-v5-421m-mlx-q4",
+    "pokka-mini-mlx-q4": "pokka-mini-v5-12l-mlx-q4",
 }
 
 
 class PokkaTTS:
-    """Self-contained Pokka v5 TTS engine combining MLX model, Vocos v2, voices, and frontend."""
+    """Self-contained Pokka TTS engine combining MLX model, Pokka Vocos, voices, and frontend."""
 
     SAMPLE_RATE = 24000
 
@@ -36,18 +44,18 @@ class PokkaTTS:
         cls,
         path_or_repo: str | Path = "bgub/pokka",
         *,
-        variant: str = "flagship",
+        variant: str = "pokka",
         revision: str | None = None,
         token: str | bool | None = None,
     ) -> "PokkaTTS":
-        """Load a Pokka v5 MLX bundle from a local directory or HuggingFace repo ID.
+        """Load a Pokka MLX bundle from a local directory or HuggingFace repo ID.
 
         Args:
             path_or_repo: Local path to an exported MLX bundle directory, or a HuggingFace
                 repo ID such as ``"bgub/pokka"``.
-            variant: Bundle subfolder when downloading from a unified HuggingFace repo
-                (``"flagship"`` / ``"421m"`` or ``"mini"`` / ``"12l"``, or an explicit
-                subfolder name).
+            variant: Bundle variant when downloading from a unified HuggingFace repo
+                (``"pokka"`` / ``"flagship"`` for 25-language Pokka, ``"mini"`` for
+                15-language Pokka Mini, or an explicit subfolder name).
             revision: Optional HuggingFace git revision.
             token: Optional HuggingFace auth token (needed for private repos).
         """
@@ -56,8 +64,11 @@ class PokkaTTS:
             pkg_dir = local
             if not (pkg_dir / "config.json").exists():
                 sub = _HF_SUBFOLDERS.get(variant, variant)
+                legacy_sub = _LEGACY_LOCAL_SUBFOLDERS.get(sub)
                 if (pkg_dir / sub / "config.json").exists():
                     pkg_dir = pkg_dir / sub
+                elif legacy_sub and (pkg_dir / legacy_sub / "config.json").exists():
+                    pkg_dir = pkg_dir / legacy_sub
         else:
             from huggingface_hub import snapshot_download
 

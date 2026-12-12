@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pokka-tts"
-version = "0.5.0"
-description = "Pokka v5: compact, fast, streaming 25-language TTS on continuous Mimi latents"
+version = "1.0.0"
+description = "Pokka: compact, fast, streaming 25-language TTS on continuous Mimi latents"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.12"
