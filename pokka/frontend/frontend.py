@@ -327,7 +327,11 @@ class PokkaV5Frontend:
         data = path.read_bytes()
         pin_obj = json.loads(pin.read_text(encoding="utf-8")) if pin.exists() else None
         if verify_pin and pin_obj is not None:
-            if hashlib.sha256(data).hexdigest() != pin_obj["tokenizer_sha256"]:
+            expected_tok_sha = pin_obj["tokenizer_sha256"]
+            if (
+                hashlib.sha256(data).hexdigest() != expected_tok_sha
+                and hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest() != expected_tok_sha
+            ):
                 raise ValueError(f"Tokenizer SHA-256 mismatch for {path}")
             if pin_obj.get("normalizer_version") != NORMALIZER_VERSION:
                 raise ValueError(

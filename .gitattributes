@@ -1,0 +1,16 @@
+# Preserve LF line endings across macOS, Linux, and Windows so pinned JSON hashes stay identical.
+*.json text eol=lf
+*.py text eol=lf
+*.rs text eol=lf
+*.wgsl text eol=lf
+*.metal text eol=lf
+*.toml text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
+*.sh text eol=lf
+*.sbatch text eol=lf
+*.gz binary
+*.bin binary
+*.safetensors binary
+*.wasm binary
