@@ -103,7 +103,9 @@ huggingface-cli download bgub/pokka --include "pokka-mini-web/*" --local-dir ./w
 | **Pokka (`pokka-q8`)** | 561 MB | **25** | **Yes** (`7.6 ms`) | **37.0 ms** | **24.6×** / **9.7× RT** | 1.32% *(0.81% prose)* / **4.325** | **1.40%** / **0.9338** | 3.16% / **4.19%** |
 | **Pokka Mini (`pokka-mini-q8`)** | **225 MB** | **15** | **Yes** (`7.6 ms`) | **8.7 ms** | **75.4×** / **39.7× RT** | 1.20% *(0.54% prose)* / **4.061** | **1.49%** / 0.9238 | **2.67%** *(0 caps)* / — |
 | **Pokka Mini Web (`pokka-mini-web`)** | **143 MB** | **15** | Presets | **8.3 ms** | **72.4×** / **40.2× RT** | **1.08%** *(0.40% prose)* / **4.027** | — | — |
-| **Kokoro-82M (MLX BF16)** | 169 MB | 8 | No | 532.8 ms | 32.5× / 13.6× RT | **0.84%** *(0.67% prose)* / **4.398** | 1.91% / N/A | N/A *(8 langs)* |
+| **Kokoro-82M (MLX BF16)** | 355 MB\* | 8 | No | 532.8 ms | 32.5× / 13.6× RT | **0.84%** *(0.67% prose)* / **4.398** | 1.91% / N/A | N/A *(8 langs)* |
+
+*\*`mlx-community/Kokoro-82M-bf16` is `327.1 MB` weights + `28.2 MB` for 54 voices (`355.3 MB`), excluding external text frontends (`~84 MB` EN `misaki`/`spacy`/`espeak`; `~436 MB` for all 8 languages incl. `unidic_lite`, `pypinyin_dict`, `jieba` → `~791 MB` total assets) and MLX/PyTorch. Pokka bundles include all frontends and studio voices with a `7.8 MB` native Rust runtime.*
 
 See **[`docs/benchmarks.md`](docs/benchmarks.md)** for full 21-language MiniMax (`N=50/lang`), Seed-TTS-Eval (`200 EN + 200 ZH`), Metal/WebGPU/CPU/WASM speed & hardware-ceiling breakdowns, and Pokka Vocos evaluations.
 

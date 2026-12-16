@@ -13,7 +13,7 @@ All release benchmarks were measured locally on an **Apple M4 Pro (16-core GPU, 
 
 | Capability / Metric | Pokka (`pokka-q8`) | Pokka Mini (`pokka-mini-q8`) | Pokka Mini Web (`pokka-mini-web`) | Kokoro-82M (MLX BF16) |
 |---|---:|---:|---:|---:|
-| **Disk Size (Weights / Total)** | `550.7 / 561.3 MB` | **`214.7 / 225.3 MB`** | **`132.0 / 142.5 MB`** | `169.0 MB` |
+| **Disk Size (Weights / Total)** | `550.7 / 561.3 MB` | **`214.7 / 225.3 MB`** | **`132.0 / 142.5 MB`** | `327.1 / 355.3 MB`\* *(+84–436 MB frontends)* |
 | **Languages** | **25** *(en-US/GB/AU, 5 AR, pt-BR/PT)* | **15** *(Shared-15)* | **15** *(Shared-15)* | 8 *(GPL `espeak-ng` for 5)* |
 | **Zero-Shot Voice Cloning** | **Yes** *(`7.6 ms` Metal Mimi)* | **Yes** *(`7.6 ms` Metal Mimi)* | Presets / saved latents | No *(54 fixed voices only)* |
 | **Built-In Studio Voices** | **40** *(CC0 / CC-BY / Apache-2.0)* | **30** *(CC0 / CC-BY / Apache-2.0)* | **30** *(CC0 / CC-BY / Apache-2.0)* | 54 |
@@ -74,7 +74,9 @@ Pokka and Pokka Mini run **zero-shot voice cloning** from the official MiniMax n
 | **Pokka (`pokka-q8`, Metal `c=4`)** | 561.3 MB | 1,923 MiB | **29.1 ms** / **23.8× RT** | **53.8 ms** / **25.6× RT** | **37.0 ms** / **25.0× RT** | **35.5 ms** / **24.6× RT** |
 | **Pokka (`pokka-q8`, Rust CPU `c=4`)** | 561.3 MB | 1,571 MiB | 89.0 ms / **8.9× RT** | 192.2 ms / **10.1× RT** | 114.7 ms / **10.0× RT** | **122.8 ms** / **9.7× RT** |
 | *Optional Pokka Q4 (`export_bundle --mode q4`, Metal)* | *376.5 MB* | *~1,500 MiB* | — | — | — | *34.3 ms / 31.2× RT* |
-| **Kokoro-82M (MLX BF16)** | 169.0 MB | — | 115.6 ms / 30.6× RT | 388.9 ms / 32.9× RT | 532.8 ms / 33.8× RT | 222.9 ms / 32.5× RT |
+| **Kokoro-82M (MLX BF16)** | 355.3 MB\* | — | 115.6 ms / 30.6× RT | 388.9 ms / 32.9× RT | 532.8 ms / 33.8× RT | 222.9 ms / 32.5× RT |
+
+*\*`mlx-community/Kokoro-82M-bf16` on disk is `327.1 MB` weights (`kokoro-v1_0.safetensors`) + `28.2 MB` for 54 voices (`355.3 MB`), excluding external text frontends (`~84 MB` EN `misaki`/`spacy`/`en_core_web_sm`/`espeakng_loader`; `~436 MB` for all 8 languages adding `unidic_lite` `260.5 MB`, `pypinyin_dict` `44.9 MB`, `jieba` `39.5 MB` → `~791 MB` total assets) and MLX (`256 MB`) / PyTorch (`576 MB`). Pokka bundles are fully self-contained (weights, Vocos, Mimi encoder, POS tagger, dictionaries, and studio voices) with a `7.8 MB` native Rust runtime.*
 
 *Metal Q8 Hardware Efficiency (16-Core M4 Pro, `273 GB/s` DRAM):*
 - **`pokka-q8` 28L decode** runs at **`2,078 µs/frame` (`189.1 GB/s`)** — matching/beating Apple MPS's own 112-dispatch FP16 GEMV ceiling (`2,240 µs` scaled to `390 MB`), while fused `matmul_64x32_q8_swiglu` prefill (`12.15 ms` at `M=164`, `4.58 TFLOP/s` effective) runs **9–20% faster than Apple MPS FP16**.
@@ -87,10 +89,10 @@ Pokka and Pokka Mini run **zero-shot voice cloning** from the official MiniMax n
 |---|---|---:|---:|---:|:---:|:---:|
 | **Pokka Mini (`pokka-mini-q8`)** | **Rust Metal** (Q8 + Vocos Q8) | 225.3 MB | **75.4× RT** | **15.1 ms** | Yes | Yes |
 | **Pokka Mini (`pokka-mini-q8`)** | **Pure-Rust CPU** (SIMD Q8) | 225.3 MB | **39.7× RT** | **27.5 ms** | Yes | Yes |
-| **Kokoro-82M** | MLX (BF16) | 169.0 MB | 32.5× RT | 222.9 ms | No | No |
+| **Kokoro-82M** | MLX (BF16) | 355.3 MB\* | 32.5× RT | 222.9 ms | No | No |
 | **Pokka (`pokka-q8`)** | **Rust Metal** (Q8 + Vocos Q8) | 561.3 MB | **24.6× RT** | **35.5 ms** | Yes | Yes |
 | **Kyutai Pocket-TTS (100M)** | PyTorch CPU (4 threads) | 236.0 MB | 13.6× RT | 22.8 ms | Yes | Yes |
-| **Kokoro-82M** | PyTorch CPU | 327.0 MB | 13.6× RT | 493.0 ms | No | No |
+| **Kokoro-82M** | PyTorch CPU | 355.4 MB\* | 13.6× RT | 493.0 ms | No | No |
 | **Pokka (`pokka-q8`)** | **Pure-Rust CPU** (SIMD Q8) | 561.3 MB | **9.7× RT** | **122.8 ms** | Yes | Yes |
 | **Qwen3-TTS 1.7B** | MLX (BF16) | 4,544.2 MB | 1.9× RT | 1,446.5 ms | No | Yes |
 | **VoxCPM2** | MLX (BF16) | 4,959.0 MB | 1.7× RT | 1,993.5 ms | No | Yes |
