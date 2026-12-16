@@ -424,7 +424,7 @@ def infer_arch_from_torch_weights(
     if four_norm is None:
         four_norm = detected_four_norm
     if rotary_dim_fraction is None:
-        rotary_dim_fraction = 0.5 if four_norm else 1.0
+        rotary_dim_fraction = 1.0
     if prefix_lm is None:
         prefix_lm = bool(four_norm)
 

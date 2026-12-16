@@ -22,9 +22,9 @@ def test_top_level_exports_and_default_frontend() -> None:
 
 
 def test_pokka_tts_from_pretrained_local_bundle() -> None:
-    bundle = Path("outputs/pokka-mini-v5-12l-mlx-q4")
+    bundle = Path("outputs/hf-release-pokka-1.0/pokka-mini-q8")
     if not bundle.exists():
-        pytest.skip("Local Mini 12L bundle not present")
+        pytest.skip("Local Pokka Mini bundle not present")
 
     tts = PokkaTTS.from_pretrained(bundle)
     voices = tts.list_voices()
@@ -32,7 +32,7 @@ def test_pokka_tts_from_pretrained_local_bundle() -> None:
     assert "en-gb-m" in voices
 
     wav, info = tts.generate(
-        "Hello from Pokka v5.",
+        "Hello from Pokka.",
         lang="en",
         voice="en-gb-m",
         variety="en-GB",
@@ -46,10 +46,10 @@ def test_pokka_tts_from_pretrained_local_bundle() -> None:
 
 
 def test_pokka_tts_encode_voice() -> None:
-    bundle = Path("outputs/pokka-mini-v5-12l-mlx-q4")
-    ref_clip = Path("outputs/v4-benchmark-smoke/seed-references/en/prompt-wavs/common_voice_en_573135.wav")
+    bundle = Path("outputs/hf-release-pokka-1.0/pokka-mini-q8")
+    ref_clip = Path("outputs/v5-launch-samples/capabilities/voice-cloning/studio_us_male_ref.wav")
     if not bundle.exists() or not ref_clip.exists():
-        pytest.skip("Local Mini 12L bundle or sample reference clip not present")
+        pytest.skip("Local Pokka Mini bundle or sample reference clip not present")
 
     tts = PokkaTTS.from_pretrained(bundle, backend="cpu")
     v_lat = tts.encode_voice(ref_clip, max_seconds=5.0)

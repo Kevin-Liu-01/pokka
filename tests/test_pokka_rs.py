@@ -7,8 +7,8 @@ import pytest
 
 from pokka import _native as pokka_rs
 
-BUNDLE_DIR = Path("outputs/pokka-mini-v5-12l-mlx-q4")
-WEB_BUNDLE_DIR = Path("outputs/pokka-mini-v5-12l-web")
+BUNDLE_DIR = Path("outputs/hf-release-pokka-1.0/pokka-mini-q8")
+WEB_BUNDLE_DIR = Path("outputs/hf-release-pokka-1.0/pokka-mini-web")
 
 
 @pytest.mark.skipif(not BUNDLE_DIR.is_dir(), reason="Local Mini-12L bundle not present")

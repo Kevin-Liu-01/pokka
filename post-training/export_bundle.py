@@ -49,7 +49,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument(
         "--model-config",
         default=None,
-        help="Optional YAML model config to read architecture flags (e.g. rotary_dim_fraction=1.0 for Pokka 1.1)",
+        help="Optional YAML model config to read architecture flags (default rotary_dim_fraction=1.0)",
     )
     p.add_argument(
         "--rotary-dim-fraction",

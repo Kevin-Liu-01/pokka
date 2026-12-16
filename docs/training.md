@@ -39,6 +39,7 @@ Distills MIT-licensed `spaCy en_core_web_sm` over 105,914 public-domain sentence
 # Self-contained Q8 bundle (default for Pokka and Pokka Mini)
 python post-training/export_bundle.py \
   --checkpoint pokka-pytorch/model.safetensors \
+  --model-config pokka-pytorch/model.yaml \
   --vocos pokka-vocos/pokka-vocos.safetensors \
   --voices-dir voices \
   --voices-scope all \
@@ -49,6 +50,7 @@ python post-training/export_bundle.py \
 # Optional compact Q4 Flagship bundle (377 MB)
 python post-training/export_bundle.py \
   --checkpoint pokka-pytorch/model.safetensors \
+  --model-config pokka-pytorch/model.yaml \
   --vocos pokka-vocos/pokka-vocos.safetensors \
   --voices-dir voices \
   --voices-scope all \

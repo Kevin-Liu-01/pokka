@@ -331,9 +331,9 @@ def test_split_text_for_tts_and_silence_trimming() -> None:
 
 
 def test_export_reproduces_shipped_mini_1_0_bit_exact(tmp_path: Path) -> None:
-    pt_path = Path("outputs/hf-release-pokka/pokka-mini-pytorch/model.safetensors")
-    voc_path = Path("outputs/hf-release-pokka/pokka-vocos/pokka-vocos.safetensors")
-    shipped = Path("outputs/hf-release-pokka/pokka-mini-mlx-q4")
+    pt_path = Path("outputs/hf-release-pokka-1.0/pokka-mini-pytorch/model.safetensors")
+    voc_path = Path("outputs/hf-release-pokka-1.0/pokka-vocos/pokka-vocos.safetensors")
+    shipped = Path("outputs/hf-release-pokka-1.0/pokka-mini-q8")
     if not (pt_path.is_file() and voc_path.is_file() and (shipped / "model.safetensors").is_file()):
         pytest.skip("Local Pokka 1.0 release checkpoints not present")
 
@@ -342,7 +342,7 @@ def test_export_reproduces_shipped_mini_1_0_bit_exact(tmp_path: Path) -> None:
     rebuilt = export_bundle(
         tmp_path / "rebuilt_mini",
         checkpoint=pt_path,
-        mode="q4",
+        mode="q8",
         mimi_fp16=True,
         flow_fp16=False,
         vocos_path=voc_path,
@@ -352,7 +352,7 @@ def test_export_reproduces_shipped_mini_1_0_bit_exact(tmp_path: Path) -> None:
         frontend_pin_path=V5_FRONTEND_PIN_PATH,
         frontend_assets_dir=V5_ASSETS_DIR,
         voices_dir=voices_dir,
-        version="pokka-mini-v5-12l",
+        version="pokka-mini-1.0-q8",
     )
 
     w_ship = load_np(str(shipped / "model.safetensors"))

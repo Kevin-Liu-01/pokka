@@ -13,7 +13,7 @@ from pokka.constants import V5_TOKENIZER_PATH
 
 # Exact token streams from the original Python frontend before migration.
 CASES = json.loads((Path(__file__).parent / "fixtures/frontend_v5.json").read_text(encoding="utf-8"))
-RELEASE = Path("outputs/hf-release-pokka")
+RELEASE = Path("outputs/hf-release-pokka-1.0")
 
 
 @pytest.fixture(scope="module")
@@ -85,7 +85,7 @@ def test_backend_validation_before_download():
         PokkaTTS.from_pretrained(backend="invalid")
 
 
-@pytest.mark.skipif(not (RELEASE / "pokka-mini-mlx-q4").is_dir(), reason="needs local release bundle")
+@pytest.mark.skipif(not (RELEASE / "pokka-mini-q8").is_dir(), reason="needs local release bundle")
 def test_cpu_streaming_and_voices():
     tts = PokkaTTS.from_pretrained(RELEASE, variant="mini", backend="cpu")
     assert tts.backend == "cpu"
@@ -169,7 +169,7 @@ def test_cpu_voice_files(tmp_path):
         CPUModel._read_voice_tensor(tensor)
 
 
-@pytest.mark.skipif(not (RELEASE / "pokka-mini-mlx-q4").is_dir(), reason="needs local release bundle")
+@pytest.mark.skipif(not (RELEASE / "pokka-mini-q8").is_dir(), reason="needs local release bundle")
 @pytest.mark.skipif(sys.platform != "darwin", reason="Apple GPU integration")
 def test_rust_mimi_cpu_matches_metal():
     if platform.machine() != "arm64":
@@ -185,7 +185,7 @@ def test_rust_mimi_cpu_matches_metal():
         assert np.linalg.norm(actual - expected) < 0.002 * np.linalg.norm(expected)
 
 
-@pytest.mark.skipif(not (RELEASE / "pokka-mini-mlx-q4").is_dir(), reason="needs local release bundle")
+@pytest.mark.skipif(not (RELEASE / "pokka-mini-q8").is_dir(), reason="needs local release bundle")
 @pytest.mark.skipif(sys.platform != "darwin", reason="Apple GPU integration")
 @pytest.mark.parametrize("backend", ["auto", "metal", "wgpu"])
 def test_native_gpu_stream_and_cancel(backend):
@@ -204,7 +204,7 @@ def test_native_gpu_stream_and_cancel(backend):
     np.testing.assert_allclose(np.concatenate(list(tts.stream(text, **opts))), wave, atol=1e-5)
 
 
-@pytest.mark.skipif(not (RELEASE / "pokka-mlx-q4").is_dir(), reason="needs local release bundle")
+@pytest.mark.skipif(not (RELEASE / "pokka-q8").is_dir(), reason="needs local release bundle")
 def test_polish_default_seed_finishes_sentence():
     # The former RNG drove this prompt into silence until the 300-frame cap.
     case = next(c for c in CASES if c["lang"] == "pl")
