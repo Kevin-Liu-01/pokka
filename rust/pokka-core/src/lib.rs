@@ -1,10 +1,17 @@
+pub mod chunking;
 pub mod config;
 pub mod flow;
 pub mod frontend;
+pub mod language;
+pub mod mimi;
 pub mod model;
 pub mod normalizer;
 pub mod ops;
+mod pool;
+pub mod pos_tagger;
+mod readings;
 pub mod safetensors;
+mod sampling;
 pub mod transformer;
 pub mod vocos;
 #[cfg(any(feature = "wgpu-gpu", feature = "wgpu-web"))]
@@ -15,3 +22,8 @@ pub use frontend::{apply_edge_fade, trim_chunk_silence, PokkaFrontend, StreamSil
 pub use model::{GenParams, GenStats, PokkaModel};
 #[cfg(any(feature = "wgpu-gpu", feature = "wgpu-web"))]
 pub use wgpu_backend::WgpuEngine;
+
+#[cfg(all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"))]
+mod metal_backend;
+#[cfg(all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"))]
+pub use metal_backend::MetalEngine;

@@ -1,18 +1,18 @@
 [package]
 name = "pokka-py"
-version = "0.5.0"
+version = "1.0.0"
 edition = "2021"
 license = "Apache-2.0"
 
 [lib]
-name = "pokka_rs"
+name = "_native"
 crate-type = ["cdylib"]
 
 [features]
-default = []
+default = ["wgpu-gpu"]
 wgpu-gpu = ["pokka-core/wgpu-gpu"]
 
 [dependencies]
 pokka-core = { path = "../pokka-core" }
-pyo3 = { version = "0.24", features = ["extension-module"] }
+pyo3 = { version = "0.24", features = ["extension-module", "abi3-py312"] }
 numpy = "0.24"

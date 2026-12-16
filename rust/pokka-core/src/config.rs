@@ -121,16 +121,36 @@ pub struct VocosConfig {
     pub lookahead_frames: usize,
 }
 
-fn default_32() -> usize { 32 }
-fn default_3() -> usize { 3 }
-fn default_7() -> usize { 7 }
-fn default_8() -> usize { 8 }
-fn default_960() -> usize { 960 }
-fn default_240() -> usize { 240 }
-fn default_sr() -> usize { 24000 }
-fn default_log_mag_min() -> f32 { -12.0 }
-fn default_log_mag_max() -> f32 { 6.0 }
-fn default_group_size() -> usize { 64 }
+fn default_32() -> usize {
+    32
+}
+fn default_3() -> usize {
+    3
+}
+fn default_7() -> usize {
+    7
+}
+fn default_8() -> usize {
+    8
+}
+fn default_960() -> usize {
+    960
+}
+fn default_240() -> usize {
+    240
+}
+fn default_sr() -> usize {
+    24000
+}
+fn default_log_mag_min() -> f32 {
+    -12.0
+}
+fn default_log_mag_max() -> f32 {
+    6.0
+}
+fn default_group_size() -> usize {
+    64
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct QuantConfig {
@@ -141,7 +161,9 @@ pub struct QuantConfig {
     #[serde(default = "default_group_size")]
     pub group_size: usize,
 }
-fn default_4() -> usize { 4 }
+fn default_4() -> usize {
+    4
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct DefaultsConfig {
@@ -163,11 +185,21 @@ pub struct DefaultsConfig {
     pub sample_rate: usize,
 }
 
-fn default_cfg() -> f32 { 1.0 }
-fn default_temp() -> f32 { 0.3 }
-fn default_eos_thr() -> f32 { -4.0 }
-fn default_2() -> usize { 2 }
-fn default_6() -> usize { 6 }
+fn default_cfg() -> f32 {
+    1.0
+}
+fn default_temp() -> f32 {
+    0.3
+}
+fn default_eos_thr() -> f32 {
+    -4.0
+}
+fn default_2() -> usize {
+    2
+}
+fn default_6() -> usize {
+    6
+}
 
 impl Default for DefaultsConfig {
     fn default() -> Self {

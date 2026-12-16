@@ -1,0 +1,115 @@
+# Pokka 1.1 (v5.2) Flagship 421M 700k Pretraining Config Template
+# Uses Full RoPE (model_421m_v51.yaml), pokka-dataset-v52 exact source names, and v5.2 opt-in controls.
+#
+# eos_pos_weight note:
+#   - 8.0 (default here): raises 100:1 EOS prior logit from -4.6 to -2.5; balanced calibration for long 700k runs
+#     without risking false early EOS on long multi-sentence utterances.
+#   - 16.0 (used in 100k scratch pilot): raises prior to -1.8 for faster early-step EOS separation; override via
+#     `--eos-pos-weight 16.0` if shorter runs or ablations prefer stronger positive EOS pull.
+#
+# target-long-edge-exclusions note (v52-processing-report.md):
+#   - Kept out of pretraining by default (90,504 rows / 87.1h) so genuine short phrases with long pauses remain
+#     represented; applied during Stage 2B clean-data annealing (`anneal_421m_v52.yaml`).
+#   - Target edge trimming (`target_trim_v52.npz`) achieved 0/60 false-clip proxy (loudest cut -50.21 dBFS) and
+#     -62% dead edge silence; monitor Bengali held-out CER (5/17 Bengali clips accounted for all >10pp Whisper jumps).
+model_config: training/configs/model_421m_v51.yaml
+start_from_pretrained: false
+model_overrides: {}
+flow:
+  type: lsd
+flow_batch_multiplier: 4
+eos_loss_weight: 0.1
+eos_pos_weight: 8.0
+text_dropout: 0.2
+voice_dropout: 0.1
+input_latent_noise_std: 0.15
+optim:
+  type: muon
+  lr: 0.00028
+  muon_lr: 0.007
+  weight_decay: 0.1
+  betas: [0.9, 0.95]
+  max_norm: 1.0
+  warmup_steps: 1500
+  schedule: cosine
+  lr_min_ratio: 0.05
+batch_size: 128
+grad_accum_steps: 1
+frame_budget: 32768
+max_steps: 700000
+seed: 470
+ema_decay: 0.999
+compile: true
+data_root: data/pokka-dataset-v52-globe
+run_dir: runs/rc-flagship-v52-700k
+ckpt_freq: 2500
+valid_freq: 2500
+num_valid_batches: 4
+num_ckpt_keep: 3
+en_word_drop_prob: 0.15
+en_sent_drop_prob: 0.05
+fr_word_drop_prob: 0.15
+fr_sent_drop_prob: 0.05
+ru_word_drop_prob: 0.15
+ru_sent_drop_prob: 0.05
+arabic_diacritic_keep_prob: 0.80
+arabic_diacritic_strip_prob: 0.20
+arabic_diacritic_partial_prob: 0.00
+variety_tag_keep_prob: 0.70
+voice_crop_min_frames: 25
+voice_crop_max_frames: 75
+stitch_prob: 0.15
+voice_lead_prob: 0.15
+voice_lead_max_frames: 8
+
+# Control #4: Multi-file verified exclusions (Tier-1 loops + English-under-non-Latin wrong-script)
+exclude_ids:
+  - outputs/data-audit-v52/exclusions-tier1.jsonl
+  - outputs/data-audit-v52/exclusions-wrong-script.jsonl
+
+# Control #1: Quiet-reference blocklist & silence-crop retry masks
+reference_blocklist: outputs/data-audit-v52/reference-blocklist.csv
+reference_masks: outputs/data-audit-v52/reference-masks.json
+
+# Control #3: On-the-fly target edge silence trimming (>=12 frames preserved; symlinked under scratch/ on RC)
+target_trim_path: scratch/data-audit-v52/target_trim_v52.npz
+target_trim_min_frames: 12
+
+# Control #2: Exact pokka-dataset-v52 (lang, source) weights + hard single-speaker share caps
+# (Mild upweights lift 0.5-6.1% natural shares per v52-overlay-report.md while caps bound single speakers.)
+lang_source_weights:
+  pl:
+    yodas3: 0.25
+    mc-speech-pl: 3.0
+  th:
+    gigaspeech2: 0.50
+    fleurs-r: 3.0
+  fa:
+    mana-tts: 2.5
+  uk:
+    opentts-oleksa: 6.0
+    opentts-tetiana: 6.0
+  ko:
+    fleurs-r: 3.0
+  yue:
+    fleurs-r: 3.0
+  ja:
+    fleurs-r: 3.0
+  en:
+    vctk: 2.5
+    libritts-r: 1.25
+    globe-v2: 1.5
+  ur:
+    worldspeech: 0.0
+  ar:
+    sada22-msa: 0.0
+lang_source_max_share:
+  en:
+    globe-v2: 0.12
+  pl:
+    mc-speech-pl: 0.25
+  fa:
+    mana-tts: 0.25
+  uk:
+    opentts-oleksa: 0.15
+    opentts-tetiana: 0.15

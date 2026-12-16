@@ -1,5 +1,4 @@
 use js_sys::{Float32Array, Function};
-use pokka_core::transformer::KvCache;
 use pokka_core::{apply_edge_fade, trim_chunk_silence, GenParams, PokkaFrontend, PokkaModel, StreamSilenceTrimmer};
 #[cfg(feature = "webgpu")]
 use pokka_core::WgpuEngine;
@@ -21,6 +20,47 @@ pub struct PokkaWasm {
     frontend: PokkaFrontend,
     #[cfg(feature = "webgpu")]
     gpu: Option<WgpuEngine>,
+}
+
+fn emit_pcm(on_chunk: &Function, samples: &[f32], total_samples: &mut usize) {
+    *total_samples += samples.len();
+    let arr = Float32Array::from(samples);
+    let _ = on_chunk.call1(&JsValue::NULL, &arr);
+}
+
+impl PokkaWasm {
+    fn prepare_chunks<'a>(
+        &'a self,
+        text: &str,
+        lang: &str,
+        voice: &str,
+        variety: Option<&str>,
+    ) -> Result<(usize, &'a [f32], Vec<(Vec<u32>, bool)>), JsValue> {
+        let eff_var = variety.or_else(|| (lang == "en").then_some("en-US"));
+        let (v_frames, v_lat) = self
+            .model
+            .resolve_voice(voice, eff_var)
+            .map_err(|e| JsValue::from_str(&e))?;
+        let plan = self.frontend.split_text_for_tts(text, lang, eff_var, 280);
+        let chunks = plan
+            .into_iter()
+            .map(|(chunk_text, is_para)| (self.frontend.encode(lang, &chunk_text, eff_var), is_para))
+            .collect();
+        Ok((v_frames, v_lat, chunks))
+    }
+
+    fn chunk_params(&self, temp: f32, chunk_frames: usize, seed: u32, ci: usize) -> GenParams {
+        let d = &self.model.config.defaults;
+        GenParams {
+            temp,
+            eos_threshold: d.eos_threshold,
+            steps_after_eos: d.steps_after_eos,
+            min_steps_before_eos: d.min_steps_before_eos,
+            chunk_frames: chunk_frames.max(1),
+            seed: seed as u64 + ci as u64,
+            ..GenParams::default()
+        }
+    }
 }
 
 #[wasm_bindgen]
@@ -56,9 +96,21 @@ impl PokkaWasm {
             .map_err(|e| JsValue::from_str(&e))
     }
 
+    pub fn load_en_pos(&mut self, gz_bytes: &[u8]) -> Result<(), JsValue> {
+        self.frontend
+            .load_en_pos_bytes(gz_bytes)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
     pub fn load_fr_dict(&mut self, gz_bytes: &[u8]) -> Result<(), JsValue> {
         self.frontend
             .load_fr_bytes(gz_bytes)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    pub fn load_zh_dict(&mut self, gz_bytes: &[u8]) -> Result<(), JsValue> {
+        self.frontend
+            .load_zh_bytes(gz_bytes)
             .map_err(|e| JsValue::from_str(&e))
     }
 
@@ -114,44 +166,27 @@ impl PokkaWasm {
         seed: u32,
         on_chunk: &Function,
     ) -> Result<String, JsValue> {
-        let eff_var = variety.as_deref().or_else(|| if lang == "en" { Some("en-US") } else { None });
-        let (v_frames, v_lat) = self
-            .model
-            .resolve_voice(voice, eff_var)
-            .map_err(|e| JsValue::from_str(&e))?;
-        let plan = self.frontend.split_text_for_tts(text, lang, eff_var, 280);
-        let n_chunks = plan.len();
+        let (v_frames, v_lat, chunks) =
+            self.prepare_chunks(text, lang, voice, variety.as_deref())?;
+        let n_chunks = chunks.len();
         let mut total_samples = 0usize;
         let mut total_steps = 0usize;
 
-        for (ci, (chunk_text, is_para)) in plan.into_iter().enumerate() {
-            let toks = self.frontend.encode(lang, &chunk_text, eff_var);
-            let params = GenParams {
-                temp,
-                chunk_frames: chunk_frames.max(1),
-                seed: seed as u64 + ci as u64,
-                ..GenParams::default()
-            };
+        for (ci, (toks, is_para)) in chunks.into_iter().enumerate() {
+            let params = self.chunk_params(temp, chunk_frames, seed, ci);
             let mut trimmer = StreamSilenceTrimmer::new(120);
             let st = self.model.stream_tokens(&toks, v_lat, v_frames, &params, None, |pcm| {
                 if let Some(trimmed) = trimmer.push(pcm) {
-                    total_samples += trimmed.len();
-                    let arr = Float32Array::from(trimmed.as_slice());
-                    let _ = on_chunk.call1(&JsValue::NULL, &arr);
+                    emit_pcm(on_chunk, &trimmed, &mut total_samples);
                 }
             });
             if let Some(tail) = trimmer.finish() {
-                total_samples += tail.len();
-                let arr = Float32Array::from(tail.as_slice());
-                let _ = on_chunk.call1(&JsValue::NULL, &arr);
+                emit_pcm(on_chunk, &tail, &mut total_samples);
             }
             total_steps += st.steps;
             if ci + 1 < n_chunks {
-                let gap = if is_para { 10800 } else { 5280 };
-                let zeros = vec![0.0f32; gap];
-                total_samples += gap;
-                let arr = Float32Array::from(zeros.as_slice());
-                let _ = on_chunk.call1(&JsValue::NULL, &arr);
+                let zeros = vec![0.0f32; if is_para { 10800 } else { 5280 }];
+                emit_pcm(on_chunk, &zeros, &mut total_samples);
             }
         }
         Ok(format!(
@@ -170,22 +205,12 @@ impl PokkaWasm {
         chunk_frames: usize,
         seed: u32,
     ) -> Result<Float32Array, JsValue> {
-        let eff_var = variety.as_deref().or_else(|| if lang == "en" { Some("en-US") } else { None });
-        let (v_frames, v_lat) = self
-            .model
-            .resolve_voice(voice, eff_var)
-            .map_err(|e| JsValue::from_str(&e))?;
-        let plan = self.frontend.split_text_for_tts(text, lang, eff_var, 280);
-        let n_chunks = plan.len();
+        let (v_frames, v_lat, chunks) =
+            self.prepare_chunks(text, lang, voice, variety.as_deref())?;
+        let n_chunks = chunks.len();
         let mut out = Vec::new();
-        for (ci, (chunk_text, is_para)) in plan.into_iter().enumerate() {
-            let toks = self.frontend.encode(lang, &chunk_text, eff_var);
-            let params = GenParams {
-                temp,
-                chunk_frames: chunk_frames.max(1),
-                seed: seed as u64 + ci as u64,
-                ..GenParams::default()
-            };
+        for (ci, (toks, is_para)) in chunks.into_iter().enumerate() {
+            let params = self.chunk_params(temp, chunk_frames, seed, ci);
             let (wav_raw, _) = self.model.synthesize_tokens(&toks, v_lat, v_frames, &params, None);
             let mut wav = trim_chunk_silence(&wav_raw);
             apply_edge_fade(&mut wav, 120);
@@ -197,7 +222,7 @@ impl PokkaWasm {
         Ok(Float32Array::from(out.as_slice()))
     }
 
-    /// Async streaming synthesis using Browser WebGPU (`wgpu` single-encoder WGSL compute)!
+    /// Stream trimmed PCM from the shared WebGPU engine.
     #[cfg(feature = "webgpu")]
     #[allow(clippy::too_many_arguments)]
     pub async fn stream_text_gpu(
@@ -215,138 +240,30 @@ impl PokkaWasm {
             .gpu
             .as_ref()
             .ok_or_else(|| JsValue::from_str("Call init_webgpu() first"))?;
-        let eff_var = variety.as_deref().or_else(|| if lang == "en" { Some("en-US") } else { None });
-        let (v_frames, v_lat) = self
-            .model
-            .resolve_voice(voice, eff_var)
-            .map_err(|e| JsValue::from_str(&e))?;
-        let plan = self.frontend.split_text_for_tts(text, lang, eff_var, 280);
-        let n_chunks = plan.len();
-        let d_model = self.model.config.arch.d_model;
-        let ldim = self.model.config.arch.ldim();
-        let chunk_sz = chunk_frames.max(1);
-        let prime_frames = if self.model.vocos.has_lookahead {
-            self.model.vocos.cfg.lookahead_frames + 1
-        } else {
-            1
-        };
-
+        let (v_frames, v_lat, chunks) =
+            self.prepare_chunks(text, lang, voice, variety.as_deref())?;
+        let n_chunks = chunks.len();
         let mut total_samples = 0usize;
         let mut total_steps = 0usize;
 
-        for (ci, (chunk_text, is_para)) in plan.into_iter().enumerate() {
-            let toks = self.frontend.encode(lang, &chunk_text, eff_var);
-            let p_c = 1 + v_frames + toks.len();
-            let mut prefix = vec![0.0f32; p_c * d_model];
-            prefix[0..d_model].copy_from_slice(&self.model.bos_before_voice[..d_model]);
-            self.model.speaker_proj.matmul_rows(
-                v_lat,
-                v_frames,
-                &mut prefix[d_model..(1 + v_frames) * d_model],
-            );
-            for (i, &tid) in toks.iter().enumerate() {
-                let idx = (tid as usize).min(self.model.embed_rows - 1);
-                let dst = &mut prefix[(1 + v_frames + i) * d_model..(2 + v_frames + i) * d_model];
-                dst.copy_from_slice(&self.model.embed_weight[idx * d_model..(idx + 1) * d_model]);
-            }
-            let mut cache = KvCache::new(
-                self.model.config.arch.num_layers,
-                self.model.config.arch.num_kv_heads,
-                self.model.config.arch.head_dim(),
-                p_c + 16,
-            );
-            self.model.transformer.prefill(
-                &mut prefix,
-                p_c,
-                &mut cache,
-                self.model.config.arch.prefix_lm,
-            );
-            gpu.upload_prefill_kv(&cache)
-                .map_err(|e| JsValue::from_str(&e))?;
-
-            let mut vocos_state = self.model.vocos.new_state();
-            let mut rng = pokka_core::model::SimpleRng::new(seed as u64 + ci as u64);
-            let mut prev = self.model.bos_emb.clone();
-            let mut noise = vec![0.0f32; ldim];
-            let mut next_lat = vec![0.0f32; ldim];
-            let mut denorm_buf = Vec::new();
-            let mut buffered = 0usize;
-            let std_dev = temp.max(0.0).sqrt();
-            let mut eos_trigger: Option<usize> = None;
-            let mut first_emitted = false;
+        for (ci, (toks, is_para)) in chunks.into_iter().enumerate() {
             let mut trimmer = StreamSilenceTrimmer::new(120);
-
-            for step in 0..300usize {
-                if let Some(et) = eos_trigger {
-                    if step >= et + 2 {
-                        break;
+            let params = self.chunk_params(temp, chunk_frames, seed, ci);
+            let stats = gpu
+                .stream_tokens_async(&self.model, &toks, v_lat, v_frames, &params, None, |pcm| {
+                    if let Some(trimmed) = trimmer.push(pcm) {
+                        emit_pcm(&on_chunk, &trimmed, &mut total_samples);
                     }
-                }
-                rng.fill_normal(&mut noise, std_dev);
-                let eos = gpu
-                    .step_async(&self.model, p_c + step, &prev, &noise, &mut next_lat)
-                    .await
-                    .map_err(|e| JsValue::from_str(&e))?;
-                total_steps += 1;
-                prev.copy_from_slice(&next_lat);
-                if eos_trigger.is_none() && step >= 6 && eos > -4.0 {
-                    eos_trigger = Some(step);
-                }
-                for i in 0..ldim {
-                    denorm_buf.push(next_lat[i] * self.model.emb_std[i] + self.model.emb_mean[i]);
-                }
-                buffered += 1;
-                if (!first_emitted && buffered >= prime_frames)
-                    || (first_emitted && buffered >= chunk_sz)
-                {
-                    let pcm = self
-                        .model
-                        .vocos
-                        .decode_step(&denorm_buf, buffered, &mut vocos_state);
-                    denorm_buf.clear();
-                    buffered = 0;
-                    if !pcm.is_empty() {
-                        first_emitted = true;
-                        if let Some(trimmed) = trimmer.push(&pcm) {
-                            total_samples += trimmed.len();
-                            let arr = Float32Array::from(trimmed.as_slice());
-                            let _ = on_chunk.call1(&JsValue::NULL, &arr);
-                        }
-                    }
-                }
-            }
-            if buffered > 0 {
-                let pcm = self
-                    .model
-                    .vocos
-                    .decode_step(&denorm_buf, buffered, &mut vocos_state);
-                if !pcm.is_empty() {
-                    if let Some(trimmed) = trimmer.push(&pcm) {
-                        total_samples += trimmed.len();
-                        let arr = Float32Array::from(trimmed.as_slice());
-                        let _ = on_chunk.call1(&JsValue::NULL, &arr);
-                    }
-                }
-            }
-            let tail = self.model.vocos.flush(&mut vocos_state);
-            if !tail.is_empty() {
-                if let Some(trimmed) = trimmer.push(&tail) {
-                    total_samples += trimmed.len();
-                    let arr = Float32Array::from(trimmed.as_slice());
-                    let _ = on_chunk.call1(&JsValue::NULL, &arr);
-                }
-            }
+                })
+                .await
+                .map_err(|e| JsValue::from_str(&e))?;
+            total_steps += stats.steps;
             if let Some(rem) = trimmer.finish() {
-                total_samples += rem.len();
-                let arr = Float32Array::from(rem.as_slice());
-                let _ = on_chunk.call1(&JsValue::NULL, &arr);
+                emit_pcm(&on_chunk, &rem, &mut total_samples);
             }
             if ci + 1 < n_chunks {
-                let gap = if is_para { 10800 } else { 5280 };
-                let zeros = vec![0.0f32; gap];
-                total_samples += gap;
-                let arr = Float32Array::from(zeros.as_slice());
-                let _ = on_chunk.call1(&JsValue::NULL, &arr);
+                let zeros = vec![0.0f32; if is_para { 10800 } else { 5280 }];
+                emit_pcm(&on_chunk, &zeros, &mut total_samples);
             }
         }
 

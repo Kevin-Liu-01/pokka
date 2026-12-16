@@ -1,7 +1,7 @@
 """Unified Pokka v5 text normalization, phonetic routing, and dropout frontend.
 
-Pure Python, zero GPL, zero spaCy/espeak-ng. Shared identically by Pokka v5 421M
-and Pokka-Mini v5 (12L / 8L) across offline BYU RC tokenization and on-device MLX.
+Rust handles deterministic inference. Python supplies training augmentation,
+custom lexicons and optional pronunciation providers.
 """
 
 from __future__ import annotations
@@ -13,13 +13,13 @@ import os
 import random
 import re
 import unicodedata as ud
-from functools import lru_cache
+from collections.abc import Callable
+from functools import lru_cache, partial
 from pathlib import Path
-from typing import Callable
 
-import regex
 from tokenizers import Tokenizer
 
+from pokka._native import Frontend, detect_language
 from pokka.constants import (
     ASSET_FILES,
     LANGUAGES,
@@ -33,17 +33,18 @@ from pokka.frontend.cjk import (
     ARABIC_OPTIONAL_DIACRITICS_RE,
     CONTROLS,
     JAMO,
-    ONSETS,
-    PINYIN,
-    RIMES,
-    RUNS as CJK_RUNS,
+    ONSETS,  # noqa: F401 - legacy module export
+    PINYIN,  # noqa: F401 - legacy module export
+    RIMES,  # noqa: F401 - legacy module export
     _kana_tokens,
     fullcontext_tokens,
     has_arabic_diacritics,
     jyutping_tokens,
-    phonetic_token_inventory as v4_phonetic_token_inventory,
+    openjtalk_tokens,
     strip_arabic_diacritics,
 )
+from pokka.frontend.cjk import RUNS as CJK_RUNS
+from pokka.frontend.cjk import phonetic_token_inventory as v4_phonetic_token_inventory
 from pokka.frontend.dictionaries import (
     EN_IPA_SET,
     EN_IPA_SYMBOLS,
@@ -51,6 +52,12 @@ from pokka.frontend.dictionaries import (
     FR_IPA_SYMBOLS,
 )
 from pokka.frontend.normalizer import NORMALIZER_VERSION, clean_text, normalize_text
+from pokka.frontend.pos_tagger import (
+    EnPosTagger,
+    is_resolvable_heteronym,
+    load_en_pos_tagger,
+    resolve_en_heteronym,
+)
 
 INVENTORY_VERSION = 2
 
@@ -166,7 +173,6 @@ _FR_ITEM_RE = re.compile(
     r"|."
 )
 _RU_WORD_RE = re.compile(r"([А-Яа-яЁё]+(?:\u0301[А-Яа-яЁё]*)*)|([^А-Яа-яЁё]+)")
-_RU_VOWELS = frozenset("аеиоуыэюяёАЕИОУЫЭЮЯЁ")
 _OVERRIDE_PARSE_RE = re.compile(r"^\[([^\[\]]+)\]\(/([^/]+)/\)$")
 
 
@@ -295,101 +301,6 @@ def _cjk_segments(lang: str, text: str, overrides: bool):
     yield "literal", text[cursor:]
 
 
-# ---------------------------------------------------------------------------
-# Lightweight language="auto" detector (zero heavy dependencies, <0.05 ms)
-# ---------------------------------------------------------------------------
-
-_LATIN_STOPWORDS: dict[str, frozenset[str]] = {
-    "en": frozenset(("the", "and", "that", "have", "with", "this", "from", "they", "would", "there")),
-    "fr": frozenset(("les", "des", "une", "dans", "pour", "avec", "est", "sont", "mais", "nous", "vous", "c'est")),
-    "es": frozenset(("que", "los", "las", "una", "para", "con", "por", "como", "pero", "más", "está")),
-    "de": frozenset(("der", "die", "das", "und", "ist", "nicht", "ich", "ein", "eine", "mit", "auf", "für")),
-    "it": frozenset(("che", "non", "per", "una", "sono", "con", "della", "anche", "questo", "gli")),
-    "pt": frozenset(("que", "não", "para", "com", "uma", "por", "mais", "como", "está", "você", "são")),
-    "nl": frozenset(("het", "een", "van", "dat", "niet", "voor", "zijn", "maar", "met", "ook", "naar")),
-    "pl": frozenset(("nie", "się", "jest", "jak", "ale", "tylko", "przez", "tego", "może", "bardzo")),
-    "cs": frozenset(("jsem", "jsou", "není", "ale", "jako", "také", "který", "nebo", "byl", "před")),
-    "sv": frozenset(("och", "att", "det", "som", "inte", "för", "med", "har", "den", "till", "var")),
-    "tr": frozenset(("bir", "ve", "bu", "için", "ile", "olan", "daha", "gibi", "ama", "çok")),
-    "id": frozenset(("yang", "dan", "ini", "untuk", "dengan", "tidak", "dari", "pada", "adalah", "akan")),
-    "vi": frozenset(("của", "không", "những", "được", "trong", "người", "này", "một", "các", "với")),
-}
-
-_LATIN_DIACRITIC_HINTS = (
-    ("vi", set("ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ")),
-    ("pl", set("ąćęłńśźż")),
-    ("cs", set("čďěňřšťůž")),
-    ("tr", set("ğışİ")),
-    ("sv", set("åäö")),
-    ("de", set("ßäöü")),
-    ("pt", set("ãõç")),
-    ("es", set("ñ¿¡")),
-    ("fr", set("œçàèùêîôû")),
-)
-
-
-def detect_language(text: str, default: str = "en") -> str:
-    """Fast heuristic language detector over the 25 Pokka v5 languages."""
-    if not text or not text.strip():
-        return default
-    # 1. Script-unique languages first.
-    counts = {
-        "hangul": len(regex.findall(r"[\p{Script=Hangul}]", text)),
-        "kana": len(regex.findall(r"[\p{Script=Hiragana}\p{Script=Katakana}]", text)),
-        "han": len(regex.findall(r"[\p{Script=Han}]", text)),
-        "cyrillic": len(regex.findall(r"[\p{Script=Cyrillic}]", text)),
-        "arabic": len(regex.findall(r"[\p{Script=Arabic}]", text)),
-        "deva": len(regex.findall(r"[\p{Script=Devanagari}]", text)),
-        "bengali": len(regex.findall(r"[\p{Script=Bengali}]", text)),
-        "thai": len(regex.findall(r"[\p{Script=Thai}]", text)),
-        "latin": len(regex.findall(r"[\p{Script=Latin}]", text)),
-    }
-    if counts["hangul"] >= 2:
-        return "ko"
-    if counts["kana"] >= 1:
-        return "ja"
-    if counts["thai"] >= 2:
-        return "th"
-    if counts["deva"] >= 2:
-        return "hi"
-    if counts["bengali"] >= 2:
-        return "bn"
-    if counts["han"] >= 2 and counts["han"] >= counts["latin"]:
-        # Distinguish Cantonese markers from Mandarin.
-        if any(c in text for c in "嘅喺唔咗佢哋嘢畀係咁"):
-            return "yue"
-        return "zh"
-    if counts["cyrillic"] >= 2 and counts["cyrillic"] >= counts["latin"]:
-        if any(c in text.lower() for c in "іїєґ"):
-            return "uk"
-        return "ru"
-    if counts["arabic"] >= 2 and counts["arabic"] >= counts["latin"]:
-        if any(c in text for c in "ٹڈڑںےھہ"):
-            return "ur"
-        if any(c in text for c in "پچژگکی"):
-            return "fa"
-        return "ar"
-
-    # 2. Latin-script languages: stopwords + distinctive diacritics.
-    lower = text.lower()
-    words = set(re.findall(r"[a-zà-öø-ÿœæ']+", lower))
-    scores: dict[str, float] = {lang: 0.0 for lang in _LATIN_STOPWORDS}
-    for lang, sw in _LATIN_STOPWORDS.items():
-        scores[lang] += 2.0 * len(words & sw)
-    chars = set(lower)
-    for lang, hints in _LATIN_DIACRITIC_HINTS:
-        hit = len(chars & hints)
-        if hit:
-            scores[lang] += 1.5 * hit
-    best_lang, best_score = max(scores.items(), key=lambda kv: kv[1])
-    return best_lang if best_score > 0 else default
-
-
-# ---------------------------------------------------------------------------
-# Main PokkaV5Frontend class
-# ---------------------------------------------------------------------------
-
-
 class PokkaV5Frontend:
     """Unified Pokka v5 frontend (normalizer + EN/FR/RU/AR/CJK G2P + 12,160-ID BPE)."""
 
@@ -434,6 +345,12 @@ class PokkaV5Frontend:
                         f"expected {expected_sha}, got {actual_sha}"
                     )
 
+        self._native_dir = (
+            path.parent
+            if path.name == "tokenizer-v5.json" and self.assets_dir == path.parent / "assets"
+            else None
+        )
+        self._native = None
         self.tokenizer = Tokenizer.from_str(data.decode())
         self.vocab_size = self.tokenizer.get_vocab_size()
         vocab = self.tokenizer.get_vocab()
@@ -458,26 +375,45 @@ class PokkaV5Frontend:
         self._en_gb: dict | None = None
         self._en_us_multi: dict[str, str] | None = None
         self._en_gb_multi: dict[str, str] | None = None
+        self._en_pos: EnPosTagger | None = None
+        self._en_pos_checked: bool = False
         self._fr_ipa: dict[str, str] | None = None
         self._ru_stress: dict[str, int] | None = None
         self._zh_phrases: dict[str, str] | None = None
         self._zh_max_len: int = 5
 
+    def prepare_native(self) -> None:
+        """Load bundled dictionaries before the first inference request."""
+        if self._native is None and self._native_dir is not None:
+            self._native = Frontend(str(self._native_dir))
+
+    def __getstate__(self):
+        # Workers reconstruct the native handle on first use.
+        return {**self.__dict__, "_native": None, "_en_pos": None, "_en_pos_checked": False}
+
     # ---- Lazy dictionary loaders ----
 
+    def _get_en_pos(self) -> EnPosTagger | None:
+        if not self._en_pos_checked:
+            self._en_pos_checked = True
+            pos_path = self.assets_dir / "en_pos.bin.gz"
+            if pos_path.is_file():
+                self._en_pos = load_en_pos_tagger(str(pos_path.resolve()))
+        return self._en_pos
+
+    def _load_en_lexicon(self, key: str) -> tuple[dict, dict[str, str]]:
+        d = _load_gz_json(str((self.assets_dir / ASSET_FILES[key]).resolve()))
+        multi = {k.lower(): v for k, v in d.items() if " " in k and isinstance(v, str)}
+        return d, multi
+
     def _get_en_dict(self, variety: str | None) -> tuple[dict, dict[str, str]]:
-        use_gb = variety in ("en-GB", "en-AU")
-        if use_gb:
-            if self._en_gb is None:
-                d = _load_gz_json(str((self.assets_dir / ASSET_FILES["en_gb"]).resolve()))
-                self._en_gb = d
-                self._en_gb_multi = {k.lower(): v for k, v in d.items() if " " in k and isinstance(v, str)}
-            return self._en_gb, self._en_gb_multi  # type: ignore[return-value]
-        if self._en_us is None:
-            d = _load_gz_json(str((self.assets_dir / ASSET_FILES["en_us"]).resolve()))
-            self._en_us = d
-            self._en_us_multi = {k.lower(): v for k, v in d.items() if " " in k and isinstance(v, str)}
-        return self._en_us, self._en_us_multi  # type: ignore[return-value]
+        if variety in ("en-GB", "en-AU"):
+            if self._en_gb is None or self._en_gb_multi is None:
+                self._en_gb, self._en_gb_multi = self._load_en_lexicon("en_gb")
+            return self._en_gb, self._en_gb_multi
+        if self._en_us is None or self._en_us_multi is None:
+            self._en_us, self._en_us_multi = self._load_en_lexicon("en_us")
+        return self._en_us, self._en_us_multi
 
     def _get_fr_dict(self) -> dict[str, str]:
         if self._fr_ipa is None:
@@ -510,25 +446,47 @@ class PokkaV5Frontend:
 
     # ---- English phonetic routing ----
 
-    def _lookup_en_word(self, word: str, lex: dict) -> str | None:
-        """Return Misaki IPA string for unambiguous English word, or None (heteronym / OOV)."""
-        # 1. Check exact case first (important for NASA, NATO, Polish, I've).
+    def _has_resolvable_en_heteronym(self, word: str, lex: dict) -> bool:
         val = lex.get(word)
         low = word.lower()
-        low_val = lex.get(low) if low != word else val
+        entry = val if val is not None else (lex.get(low) if low != word else None)
+        if entry is not None:
+            return isinstance(entry, dict) and is_resolvable_heteronym(entry)
+        if low.endswith("'s") and len(low) > 2:
+            return self._has_resolvable_en_heteronym(word[:-2], lex)
+        for suf in ("'ll", "'d", "'ve"):
+            if low.endswith(suf) and len(low) > len(suf):
+                return self._has_resolvable_en_heteronym(word[: -len(suf)], lex)
+        if "-" in word:
+            parts = word.split("-")
+            if all(parts):
+                return any(self._has_resolvable_en_heteronym(p, lex) for p in parts)
+        return False
 
-        # Automatic heteronym skip: if EITHER exact or lowercase entry is a dict, skip!
-        if isinstance(val, dict) or isinstance(low_val, dict):
-            return None
-        if isinstance(val, str):
-            return val
-        if isinstance(low_val, str):
-            return low_val
+    def _lookup_en_word(
+        self,
+        word: str,
+        lex: dict,
+        pos_tag: str | None = None,
+        next_word: str | None = None,
+    ) -> str | None:
+        """Return Misaki IPA string for English word (with POS heteronym disambiguation), or None."""
+        # 1. Check exact case first (important for NASA, NATO, Polish, AA, I've).
+        val = lex.get(word)
+        low = word.lower()
+        entry = val if val is not None else (lex.get(low) if low != word else None)
+
+        if isinstance(entry, str):
+            return entry
+        if isinstance(entry, dict):
+            if pos_tag is None:
+                return None
+            return resolve_en_heteronym(word, entry, pos_tag, next_word)
 
         # 2. Possessive 's rule (e.g., colonel's, Worcestershire's).
         if low.endswith("'s") and len(low) > 2:
             stem = word[:-2]
-            stem_ipa = self._lookup_en_word(stem, lex)
+            stem_ipa = self._lookup_en_word(stem, lex, pos_tag, None)
             if stem_ipa is not None:
                 return stem_ipa + _en_plural_or_possessive_suffix(stem_ipa)
             return None
@@ -536,31 +494,45 @@ class PokkaV5Frontend:
         # 3. Common contractions fallback if not directly listed.
         for suf, phone in (("'ll", "l"), ("'d", "d"), ("'ve", "v")):
             if low.endswith(suf) and len(low) > len(suf):
-                stem_ipa = self._lookup_en_word(word[: -len(suf)], lex)
+                stem_ipa = self._lookup_en_word(word[: -len(suf)], lex, pos_tag, None)
                 if stem_ipa is not None:
                     return stem_ipa + phone
                 return None
 
-        # 5. Hyphenated compounds (e.g., twenty-five, eighty-two).
+        # 5. Hyphenated compounds (e.g., twenty-five, eighty-two, well-read).
         if "-" in word:
             parts = word.split("-")
             if all(parts):
-                sub_ipas = [self._lookup_en_word(p, lex) for p in parts]
+                sub_ipas = [self._lookup_en_word(p, lex, pos_tag, None) for p in parts]
                 if all(s is not None for s in sub_ipas):
                     return " ".join(sub_ipas)  # type: ignore[arg-type]
         return None
 
-    def _en_ipa_to_ids(self, ipa: str) -> list[int]:
+    def _ipa_syms_to_ids(self, syms, valid_set: frozenset[str], prefix: str) -> list[int]:
         ids: list[int] = []
         space_ids: list[int] | None = None
-        for ch in ipa:
-            if ch == " ":
+        for sym in syms:
+            if sym == " ":
                 if space_ids is None:
                     space_ids = self._literal(" ")
                 ids.extend(space_ids)
-            elif ch in EN_IPA_SET:
-                ids.append(self.units[f"<en:{ch}>"])
+            elif sym in valid_set:
+                ids.append(self.units[f"<{prefix}:{sym}>"])
         return ids
+
+    def _parse_inline_override(
+        self,
+        tok: str,
+        canonicalize: Callable[[str], list[str]],
+        valid_set: frozenset[str],
+        prefix: str,
+    ) -> tuple[str, list[int] | None, bool] | None:
+        m = _OVERRIDE_PARSE_RE.match(tok)
+        if not m:
+            return None
+        syms = canonicalize(m.group(2))
+        ids = self._ipa_syms_to_ids(syms, valid_set, prefix) if syms else None
+        return m.group(1), ids, False
 
     def _encode_en_chunks(
         self,
@@ -592,23 +564,43 @@ class PokkaV5Frontend:
             return [(raw_ids, raw_ids, False)]
 
         tokens = _EN_ITEM_RE.findall(norm)
+        n = len(tokens)
+
+        # Lazy POS tagging: ONLY run when `en_pos.bin.gz` is present AND at least one
+        # word in the sentence has a POS-resolvable heteronym entry (0.00 ms otherwise).
+        pos_tags: list[str] | None = None
+        item_to_pos: list[int | None] = []
+        tagger = self._get_en_pos()
+        if tagger is not None and any(
+            tok[0].isalpha() and self._has_resolvable_en_heteronym(tok, lex) for tok in tokens
+        ):
+            pos_tokens: list[str] = []
+            item_to_pos = [None] * n
+            for idx, tok in enumerate(tokens):
+                if allow_overrides and tok.startswith("["):
+                    m = _OVERRIDE_PARSE_RE.match(tok)
+                    if m:
+                        pos_tokens.append(m.group(1))
+                        continue
+                if tok[0].isalpha():
+                    item_to_pos[idx] = len(pos_tokens)
+                    pos_tokens.append(tok)
+                else:
+                    for ch in tok:
+                        if not ch.isspace():
+                            pos_tokens.append(ch)
+            pos_tags = tagger.tag(pos_tokens)
+
         chunks: list[tuple[str, list[int] | None, bool]] = []
         # Each entry: (raw_text, phon_ids_or_None, is_droppable)
         i = 0
-        n = len(tokens)
         while i < n:
             tok = tokens[i]
             # Inline override [word](/ipa/)
             if allow_overrides and tok.startswith("["):
-                m = _OVERRIDE_PARSE_RE.match(tok)
-                if m:
-                    syms = _canonicalize_en_ipa(m.group(2))
-                    if syms:
-                        chunks.append(
-                            (m.group(1), [self.units[f"<en:{s}>"] for s in syms], False)
-                        )
-                    else:
-                        chunks.append((m.group(1), None, False))
+                override = self._parse_inline_override(tok, _canonicalize_en_ipa, EN_IPA_SET, "en")
+                if override is not None:
+                    chunks.append(override)
                     i += 1
                     continue
             # Check multi-word idioms (3 words, then 2 words) when separated by single space.
@@ -628,7 +620,11 @@ class PokkaV5Frontend:
                             if ipa:
                                 dropped = word_drop_prob > 0.0 and rand.random() < word_drop_prob
                                 chunks.append(
-                                    (phrase, None if dropped else self._en_ipa_to_ids(ipa), True)
+                                    (
+                                        phrase,
+                                        None if dropped else self._ipa_syms_to_ids(ipa, EN_IPA_SET, "en"),
+                                        True,
+                                    )
                                 )
                                 i = end_idx
                                 matched_multi = True
@@ -636,11 +632,22 @@ class PokkaV5Frontend:
                 if matched_multi:
                     continue
 
-                ipa = self._lookup_en_word(tok, lex)
+                pos_idx = item_to_pos[i] if pos_tags is not None else None
+                pos_tag = pos_tags[pos_idx] if (pos_tags is not None and pos_idx is not None) else None
+                next_word = (
+                    tokens[i + 2]
+                    if (i + 2 < n and tokens[i + 1].isspace() and tokens[i + 2][0].isalpha())
+                    else None
+                )
+                ipa = self._lookup_en_word(tok, lex, pos_tag, next_word)
                 if ipa:
                     dropped = word_drop_prob > 0.0 and rand.random() < word_drop_prob
                     chunks.append(
-                        (tok, None if dropped else self._en_ipa_to_ids(ipa), True)
+                        (
+                            tok,
+                            None if dropped else self._ipa_syms_to_ids(ipa, EN_IPA_SET, "en"),
+                            True,
+                        )
                     )
                 else:
                     chunks.append((tok, None, False))
@@ -704,18 +711,6 @@ class PokkaV5Frontend:
                     return out
         return None
 
-    def _fr_syms_to_ids(self, syms: list[str]) -> list[int]:
-        ids: list[int] = []
-        space_ids: list[int] | None = None
-        for sym in syms:
-            if sym == " ":
-                if space_ids is None:
-                    space_ids = self._literal(" ")
-                ids.extend(space_ids)
-            elif sym in FR_IPA_SET:
-                ids.append(self.units[f"<fr:{sym}>"])
-        return ids
-
     def _encode_fr_chunks(
         self,
         text: str,
@@ -738,25 +733,23 @@ class PokkaV5Frontend:
         chunks: list[tuple[str, list[int] | None, bool]] = []
         for tok in tokens:
             if allow_overrides and tok.startswith("["):
-                m = _OVERRIDE_PARSE_RE.match(tok)
-                if m:
-                    syms = _canonicalize_fr_ipa(m.group(2))
-                    if syms:
-                        chunks.append((m.group(1), self._fr_syms_to_ids(syms), False))
-                    else:
-                        chunks.append((m.group(1), None, False))
+                override = self._parse_inline_override(tok, _canonicalize_fr_ipa, FR_IPA_SET, "fr")
+                if override is not None:
+                    chunks.append(override)
                     continue
             if tok[0].isalpha():
                 syms = self._lookup_fr_word(tok, lex)
                 if syms:
                     dropped = word_drop_prob > 0.0 and rand.random() < word_drop_prob
                     chunks.append(
-                        (tok, None if dropped else self._fr_syms_to_ids(syms), True)
+                        (
+                            tok,
+                            None if dropped else self._ipa_syms_to_ids(syms, FR_IPA_SET, "fr"),
+                            True,
+                        )
                     )
-                else:
-                    chunks.append((tok, None, False))
-            else:
-                chunks.append((tok, None, False))
+                    continue
+            chunks.append((tok, None, False))
         return self._pack_chunks(chunks)
 
     # ---- Russian lexical stress marking ----
@@ -852,14 +845,11 @@ class PokkaV5Frontend:
             else:
                 # If lit_buf ends with a single space, attach that space to this word's chunk:
                 # phon_ids = literal(" ") + phon_ids; raw_ids = literal(" " + raw_txt)
-                if lit_buf and lit_buf[-1] == " ":
-                    lit_buf.pop()
-                    flush_lit()
-                    p_ids = self._literal(" ") + phon_ids
-                    r_ids = self._literal(" " + raw_txt)
-                elif lit_buf and lit_buf[-1].endswith(" "):
-                    prefix_no_sp = lit_buf[-1][:-1]
-                    lit_buf[-1] = prefix_no_sp
+                if lit_buf and lit_buf[-1].endswith(" "):
+                    if lit_buf[-1] == " ":
+                        lit_buf.pop()
+                    else:
+                        lit_buf[-1] = lit_buf[-1][:-1]
                     flush_lit()
                     p_ids = self._literal(" ") + phon_ids
                     r_ids = self._literal(" " + raw_txt)
@@ -1000,17 +990,21 @@ class PokkaV5Frontend:
                     "ja", w.surface, w.feature.pron or w.feature.kana or w.surface
                 )
             ]
-        import pyopenjtalk
-
         if self.ja_backend == "g2p":
+            import pyopenjtalk
             return self._cjk_reading("ja", span, pyopenjtalk.g2p(span, kana=True))
-        try:
-            tokens = fullcontext_tokens(pyopenjtalk.extract_fullcontext(span))
-        except KeyError:
-            tokens = []
-        if not tokens:
-            return self._cjk_reading("ja", span, pyopenjtalk.g2p(span, kana=True))
-        return [self.units[u] for u in tokens]
+        tokens = openjtalk_tokens(span)
+        return [self.units[u] for u in tokens] if all(u in self.units for u in tokens) else self._literal(span)
+
+    def _word_encoder(self, language: str, variety: str | None, allow_overrides: bool):
+        """Select the word-level encoder for training spans and dropout."""
+        if language == "en":
+            return partial(self._encode_en_chunks, variety=variety, allow_overrides=allow_overrides)
+        if language == "fr":
+            return partial(self._encode_fr_chunks, allow_overrides=allow_overrides)
+        if language == "ru":
+            return self._encode_ru_chunks
+        raise ValueError(f"encode_with_word_spans only supports en/fr/ru, got {language!r}")
 
     # ---- Public API ----
 
@@ -1027,21 +1021,11 @@ class PokkaV5Frontend:
         Each span is `(phon_len, raw_len, is_droppable)`, enabling O(1) exact
         word-level & sentence-level dropout during training without reloading dicts.
         """
-        if language == "en":
-            chunks = self._encode_en_chunks(
-                text, variety=variety, allow_overrides=allow_overrides
-            )
-        elif language == "fr":
-            chunks = self._encode_fr_chunks(text, allow_overrides=allow_overrides)
-        elif language == "ru":
-            chunks = self._encode_ru_chunks(text)
-        else:
-            raise ValueError(f"encode_with_word_spans only supports en/fr/ru, got {language!r}")
-
+        encode = self._word_encoder(language, variety, allow_overrides)
         phon_ids: list[int] = []
         raw_ids: list[int] = []
         spans: list[tuple[int, int, bool]] = []
-        for p_ids, r_ids, droppable in chunks:
+        for p_ids, r_ids, droppable in encode(text):
             phon_ids.extend(p_ids)
             raw_ids.extend(r_ids)
             spans.append((len(p_ids), len(r_ids), droppable))
@@ -1083,59 +1067,31 @@ class PokkaV5Frontend:
                 raise ValueError(f"Invalid variety {variety!r} for {language}")
             prefix.append(self.variety_token_ids[variety])
 
+        custom_provider = (
+            (language == "ja" and self.ja_backend != "pyopenjtalk")
+            or (language == "zh" and self.g2p_backend != "pypinyin_phrase")
+            or (language == "ar" and self.ar_diacritizer is not None)
+        )
+        augment = allow_overrides or word_drop_prob or sent_drop_prob or ar_strip_prob
+        if self._native_dir is not None and not custom_provider and not augment:
+            self.prepare_native()
+            return [self._native.encode(language, text, variety) for text in texts]
+
         rand = rng if rng is not None else random
 
-        # 1. English & French: lexicon IPA + punctuation preservation + dropout.
-        if language == "en":
+        if language in {"en", "fr", "ru"}:
+            encode = self._word_encoder(language, variety, allow_overrides)
             out = []
-            for t in texts:
-                chunks = self._encode_en_chunks(
-                    t,
-                    variety=variety,
-                    allow_overrides=allow_overrides,
-                    word_drop_prob=word_drop_prob,
-                    sent_drop_prob=sent_drop_prob,
-                    rng=rand,
+            for text in texts:
+                chunks = encode(
+                    text, word_drop_prob=word_drop_prob, sent_drop_prob=sent_drop_prob, rng=rand
                 )
                 ids = prefix.copy()
-                for p_ids, _, _ in chunks:
-                    ids.extend(p_ids)
+                for phonemes, _, _ in chunks:
+                    ids.extend(phonemes)
                 out.append(ids)
             return out
 
-        if language == "fr":
-            out = []
-            for t in texts:
-                chunks = self._encode_fr_chunks(
-                    t,
-                    allow_overrides=allow_overrides,
-                    word_drop_prob=word_drop_prob,
-                    sent_drop_prob=sent_drop_prob,
-                    rng=rand,
-                )
-                ids = prefix.copy()
-                for p_ids, _, _ in chunks:
-                    ids.extend(p_ids)
-                out.append(ids)
-            return out
-
-        # 2. Russian: static lexical stress marking + unstressed dropout.
-        if language == "ru":
-            out = []
-            for t in texts:
-                chunks = self._encode_ru_chunks(
-                    t,
-                    word_drop_prob=word_drop_prob,
-                    sent_drop_prob=sent_drop_prob,
-                    rng=rand,
-                )
-                ids = prefix.copy()
-                for p_ids, _, _ in chunks:
-                    ids.extend(p_ids)
-                out.append(ids)
-            return out
-
-        # 3. Arabic: variety-aware diacritization (ar-MSA vocalized / optional CATT; dialects raw).
         if language == "ar":
             out = []
             for t in texts:
@@ -1147,87 +1103,72 @@ class PokkaV5Frontend:
                         and not has_arabic_diacritics(norm)
                     ):
                         norm = self.ar_diacritizer(norm)
-                    if ar_strip_prob > 0.0 and has_arabic_diacritics(norm):
-                        if rand.random() < ar_strip_prob:
-                            norm = strip_arabic_diacritics(norm)
+                    if ar_strip_prob > 0 and has_arabic_diacritics(norm) and rand.random() < ar_strip_prob:
+                        norm = strip_arabic_diacritics(norm)
                 out.append(prefix + self._literal(norm))
             return out
 
-        # 4. CJK phonetic languages (zh, yue, ja, ko).
         if language in CJK_RUNS:
-            plans = [
-                list(
-                    _cjk_segments(
-                        language,
-                        normalize_text(t, language, preserve_overrides=allow_overrides),
-                        allow_overrides,
-                    )
+            return self._encode_cjk_batch(language, texts, prefix, allow_overrides, batch_size)
+
+        # Custom tokenizers must keep reserved tags literal.
+        return [prefix + self._literal(normalize_text(text, language)) for text in texts]
+
+    def _encode_cjk_batch(
+        self, language: str, texts: list[str], prefix: list[int], allow_overrides: bool, batch_size: int
+    ) -> list[list[int]]:
+        plans = [
+            list(
+                _cjk_segments(
+                    language,
+                    normalize_text(t, language, preserve_overrides=allow_overrides),
+                    allow_overrides,
                 )
-                for t in texts
-            ]
-            spans = [s for plan in plans for kind, s in plan if kind == "zh"]
-            rows = (
-                row
-                for i in range(0, len(spans), batch_size)
-                for row in self._zh_rows(spans[i : i + batch_size])
             )
-            to_jyutping = None
-            if language == "yue":
-                import ToJyutping as to_jyutping
-
-            result: list[list[int]] = []
-            for plan in plans:
-                ids = prefix.copy()
-                for kind, span in plan:
-                    if kind == "literal":
-                        ids.extend(self._literal(span))
-                    elif kind == "override":
-                        ids.extend(self._cjk_reading(language, *span))
-                    elif kind == "zh":
-                        row = next(rows)
-                        if None in row:
-                            fallback = self._zh_phrase_segment(span)
-                            row = [r or f for r, f in zip(row, fallback, strict=True)]
-                        for c, reading in zip(span, row, strict=True):
-                            ids.extend(self._cjk_reading(kind, c, reading))
-                    elif kind == "yue":
-                        for raw, reading in to_jyutping.get_jyutping_list(span):
-                            units = [jyutping_tokens(s) for s in (reading or "").split()]
-                            if units and all(units):
-                                ids.extend(
-                                    self.units[u] for syllable in units for u in syllable
-                                )
-                            else:
-                                ids.extend(self._literal(raw))
-                    elif kind == "ja":
-                        ids.extend(self._japanese(span))
-                    else:
-                        for c in ud.normalize("NFKD", span):
-                            if c in JAMO:
-                                ids.append(self.units[f"<ko:{JAMO[c]}:{c}>"])
-                            else:
-                                ids.extend(self._literal(c))
-                result.append(ids)
-            return result
-
-        # 5. Transparent 17 languages: normalized raw BPE (fast batched path).
-        cleaned = [normalize_text(t, language) for t in texts]
-        fast_idx = [
-            i for i, s in enumerate(cleaned) if s and not _RESERVED_RE.search(s)
+            for t in texts
         ]
-        fast_enc = (
-            self.tokenizer.encode_batch(
-                [cleaned[i] for i in fast_idx], add_special_tokens=False
-            )
-            if fast_idx
-            else []
+        spans = [s for plan in plans for kind, s in plan if kind == "zh"]
+        rows = (
+            row
+            for i in range(0, len(spans), batch_size)
+            for row in self._zh_rows(spans[i : i + batch_size])
         )
-        result = [None] * len(cleaned)  # type: ignore[list-item]
-        for i, enc in zip(fast_idx, fast_enc, strict=True):
-            result[i] = prefix + enc.ids
-        for i, s in enumerate(cleaned):
-            if result[i] is None:
-                result[i] = prefix + self._literal(s) if s else prefix.copy()
+        if language == "yue":
+            from ToJyutping import get_jyutping_list
+
+        result: list[list[int]] = []
+        for plan in plans:
+            ids = prefix.copy()
+            for kind, span in plan:
+                if kind == "literal":
+                    ids.extend(self._literal(span))
+                elif kind == "override":
+                    ids.extend(self._cjk_reading(language, *span))
+                elif kind == "zh":
+                    row = next(rows)
+                    if None in row:
+                        fallback = self._zh_phrase_segment(span)
+                        row = [r or f for r, f in zip(row, fallback, strict=True)]
+                    for c, reading in zip(span, row, strict=True):
+                        ids.extend(self._cjk_reading(kind, c, reading))
+                elif kind == "yue":
+                    for raw, reading in get_jyutping_list(span):
+                        units = [jyutping_tokens(s) for s in (reading or "").split()]
+                        if units and all(units):
+                            ids.extend(
+                                self.units[u] for syllable in units for u in syllable
+                            )
+                        else:
+                            ids.extend(self._literal(raw))
+                elif kind == "ja":
+                    ids.extend(self._japanese(span))
+                else:
+                    for c in ud.normalize("NFKD", span):
+                        if c in JAMO:
+                            ids.append(self.units[f"<ko:{JAMO[c]}:{c}>"])
+                        else:
+                            ids.extend(self._literal(c))
+            result.append(ids)
         return result
 
     def encode(
@@ -1269,8 +1210,8 @@ __all__ = [
     "FR_LIAISON_SKIP",
     "INVENTORY_VERSION",
     "NORMALIZER_VERSION",
-    "PokkaV5Frontend",
     "RU_STRESSED_VOWELS",
+    "PokkaV5Frontend",
     "all_phonetic_tokens",
     "clean_text",
     "detect_language",

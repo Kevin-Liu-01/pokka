@@ -28,7 +28,6 @@ from pokka.frontend.frontend import (
     NORMALIZER_VERSION,
     RU_STRESSED_VOWELS,
     PokkaV5Frontend,
-    all_phonetic_tokens,
     phonetic_token_inventory,
     v5_added_phonetic_tokens,
 )

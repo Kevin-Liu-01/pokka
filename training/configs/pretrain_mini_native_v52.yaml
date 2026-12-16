@@ -1,0 +1,94 @@
+# Pokka 1.1 (v5.2) Native Mini 12L (91M backbone / 120M w/ vocoder) Shared-15 400k Pretraining Config
+# Decoupled from Flagship: trains independently from scratch with Full RoPE (rotary_dim_fraction=1.0),
+# native d=640 flow_net (no z_proj), eos_pos_weight=8.0, voice_lead_prob=0.15, and all v5.2 controls
+# scoped to Shared-15 (en, es, fr, de, it, pt, ru, ar, zh, ja, ko, hi, cs, uk, fa).
+#
+# Launch with: --language-set mini15 --data-root data/pokka-dataset-v52-globe
+model_config: training/configs/model_mini_12l_native_v2.yaml
+start_from_pretrained: false
+model_overrides: {}
+flow:
+  type: lsd
+flow_batch_multiplier: 4
+eos_loss_weight: 0.1
+eos_pos_weight: 8.0
+text_dropout: 0.2
+voice_dropout: 0.1
+input_latent_noise_std: 0.15
+optim:
+  type: muon
+  lr: 0.00035
+  muon_lr: 0.0085
+  weight_decay: 0.1
+  betas: [0.9, 0.95]
+  max_norm: 1.0
+  warmup_steps: 1500
+  schedule: cosine
+  lr_min_ratio: 0.05
+batch_size: 128
+grad_accum_steps: 1
+frame_budget: 65536
+max_steps: 400000
+seed: 470
+ema_decay: 0.999
+compile: true
+data_root: data/pokka-dataset-v52-globe
+run_dir: runs/rc-mini15-native-v52-400k
+ckpt_freq: 2500
+valid_freq: 2500
+num_valid_batches: 4
+num_ckpt_keep: 3
+en_word_drop_prob: 0.15
+en_sent_drop_prob: 0.05
+fr_word_drop_prob: 0.15
+fr_sent_drop_prob: 0.05
+ru_word_drop_prob: 0.15
+ru_sent_drop_prob: 0.05
+arabic_diacritic_keep_prob: 0.80
+arabic_diacritic_strip_prob: 0.20
+arabic_diacritic_partial_prob: 0.00
+variety_tag_keep_prob: 0.70
+voice_crop_min_frames: 25
+voice_crop_max_frames: 75
+stitch_prob: 0.15
+voice_lead_prob: 0.15
+voice_lead_max_frames: 8
+
+# Control #4: Multi-file verified exclusions (Tier-1 loops + English-under-non-Latin wrong-script)
+exclude_ids:
+  - outputs/data-audit-v52/exclusions-tier1.jsonl
+  - outputs/data-audit-v52/exclusions-wrong-script.jsonl
+
+# Control #1: Quiet-reference blocklist & silence-crop retry masks
+reference_blocklist: outputs/data-audit-v52/reference-blocklist.csv
+reference_masks: outputs/data-audit-v52/reference-masks.json
+
+# Control #3: On-the-fly target edge silence trimming (>=12 frames preserved; symlinked under scratch/ on RC)
+target_trim_path: scratch/data-audit-v52/target_trim_v52.npz
+target_trim_min_frames: 12
+
+# Control #2: Shared-15 language-scoped (lang, source) weights + hard single-speaker caps
+lang_source_weights:
+  en:
+    vctk: 2.5
+    libritts-r: 1.25
+    globe-v2: 1.5
+  fa:
+    mana-tts: 2.5
+  uk:
+    opentts-oleksa: 6.0
+    opentts-tetiana: 6.0
+  ja:
+    fleurs-r: 3.0
+  ko:
+    fleurs-r: 3.0
+  ar:
+    sada22-msa: 0.0
+lang_source_max_share:
+  en:
+    globe-v2: 0.12
+  fa:
+    mana-tts: 0.25
+  uk:
+    opentts-oleksa: 0.15
+    opentts-tetiana: 0.15

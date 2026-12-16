@@ -40,3 +40,6 @@ __pycache__/
 /rust/pokka-wasm/web/pkg/
 /rust/pokka-wasm/web/bundle
 /rust/pokka-wasm/pkg-node/
+
+/pokka/_native*.so
+/pokka/_native*.pyd

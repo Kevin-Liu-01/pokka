@@ -123,7 +123,7 @@ def _pick_reference(
     return int(cand[order[0]])
 
 
-def make_plan(run: Path, root: Path = V5_ROOT) -> Path:
+def make_plan(run: Path, root: Path = V5_ROOT, languages: list[str] | None = None) -> Path:
     path = run / "sample-plan.json"
     if path.exists():
         return path
@@ -131,6 +131,7 @@ def make_plan(run: Path, root: Path = V5_ROOT) -> Path:
     a = dict(np.load(root / "index.npz"))
     sources = catalog["sources"]
     shards = catalog["shards"]
+    active_set = set(LANGUAGES if languages is None else languages)
 
     def _entry(
         lang: str,
@@ -156,6 +157,8 @@ def make_plan(run: Path, root: Path = V5_ROOT) -> Path:
 
     items = []
     for lang_idx, lang in enumerate(LANGUAGES):
+        if lang not in active_set:
+            continue
         pref = PREFERRED_SOURCES.get(lang, "")
         idx = _pick_reference(a, sources, lang_idx, pref)
         assert idx is not None, f"No validation reference clip for {lang}"
@@ -254,9 +257,9 @@ def make_plan(run: Path, root: Path = V5_ROOT) -> Path:
 
 
 class SampleManager:
-    def __init__(self, run, model, mimi, ema, root=V5_ROOT):
+    def __init__(self, run, model, mimi, ema, root=V5_ROOT, languages=None):
         self.run, self.model, self.mimi, self.ema = run, model, mimi, ema
-        make_plan(run, root)
+        make_plan(run, root, languages=languages)
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.jobs = deque()
 
@@ -323,7 +326,11 @@ def main():
     run = Path(o.run)
     config = json.loads((run / "config.json").read_text())
     plan = json.loads(
-        make_plan(run, Path(config["options"].get("data_root", V5_ROOT))).read_text()
+        make_plan(
+            run,
+            Path(config["options"].get("data_root", V5_ROOT)),
+            languages=config.get("active_languages"),
+        ).read_text()
     )
     args = load_args(config["options"]["config"])
     if config["options"].get("model_config"):

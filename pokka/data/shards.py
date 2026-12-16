@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import copy
 import json
-import math
 import mmap
 import os
 import struct
 from pathlib import Path
 
 import numpy as np
-import torch
 from safetensors.numpy import load_file
 
 MAX_BUCKETS_COST = 4096

@@ -1,0 +1,113 @@
+# Pokka 1.1 (v5.2) Flagship 421M Stage 2B Clean-Data Annealing Config Template (40k steps)
+# Uses Full RoPE (model_421m_v51.yaml), exact pokka-dataset-v52 source names, stitch_prob=0.0,
+# combined Tier-1+2 + wrong-script + extreme >40% dead-edge exclusions, quiet-reference safety,
+# target edge trimming, language-scoped clean overrides, single-speaker caps, and compact-mapped
+# within-language per-clip quality weighting (`clip_quality_v52.npz` + sibling `train_row_idx.npy`).
+model_config: training/configs/model_421m_v51.yaml
+start_from_pretrained: false
+model_overrides: {}
+flow:
+  type: lsd
+flow_batch_multiplier: 4
+eos_loss_weight: 0.15
+eos_pos_weight: 8.0
+text_dropout: 0.2
+voice_dropout: 0.1
+input_latent_noise_std: 0.10
+optim:
+  type: muon
+  lr: 0.000025
+  muon_lr: 0.0006
+  weight_decay: 0.1
+  betas: [0.9, 0.95]
+  max_norm: 1.0
+  warmup_steps: 1000
+  schedule: cosine
+  lr_min_ratio: 0.04
+batch_size: 128
+grad_accum_steps: 1
+frame_budget: 32768
+max_steps: 40000
+seed: 47001
+ema_decay: 0.9985
+compile: true
+data_root: data/pokka-dataset-v52-globe
+run_dir: runs/rc-flagship-v52-anneal
+ckpt_freq: 2500
+valid_freq: 1250
+num_valid_batches: 4
+num_ckpt_keep: 3
+en_word_drop_prob: 0.10
+en_sent_drop_prob: 0.02
+fr_word_drop_prob: 0.10
+fr_sent_drop_prob: 0.02
+ru_word_drop_prob: 0.10
+ru_sent_drop_prob: 0.02
+arabic_diacritic_keep_prob: 0.80
+arabic_diacritic_strip_prob: 0.20
+arabic_diacritic_partial_prob: 0.00
+variety_tag_keep_prob: 0.70
+voice_crop_min_frames: 25
+voice_crop_max_frames: 75
+stitch_prob: 0.0
+
+# Control #4: Combined Tier-1+2 + wrong-script + extreme >40% dead-edge exclusions (anneal-only for long edges)
+exclude_ids:
+  - outputs/data-audit-v52/exclusions-anneal.jsonl
+  - outputs/data-audit-v52/exclusions-wrong-script.jsonl
+  - outputs/data-audit-v52/target-long-edge-exclusions.jsonl
+
+# Control #1: Quiet-reference blocklist & silence-crop retry masks
+reference_blocklist: outputs/data-audit-v52/reference-blocklist.csv
+reference_masks: outputs/data-audit-v52/reference-masks.json
+
+# Control #3: On-the-fly target edge silence trimming (>=12 frames preserved; monitor Bengali CER per report)
+target_trim_path: scratch/data-audit-v52/target_trim_v52.npz
+target_trim_min_frames: 12
+
+# Control #2: Exact pokka-dataset-v52 language-scoped overrides on top of CLEAN_SOURCE_WEIGHTS + caps
+# (Fixes global worldspeech=1.5 bug so Urdu WorldSpeech is strictly quarantined at 0.0.)
+lang_source_weights:
+  pl:
+    mc-speech-pl: 3.0
+  fa:
+    mana-tts: 2.5
+  uk:
+    opentts-oleksa: 8.0
+    opentts-tetiana: 8.0
+  th:
+    fleurs-r: 2.0
+  ko:
+    emilia-yodas: 0.50
+    fleurs-r: 2.5
+  yue:
+    cantonese-youtube-tts: 0.10
+    fleurs-r: 2.5
+  ja:
+    fleurs-r: 2.5
+  en:
+    vctk: 2.5
+    libritts-r: 1.25
+    globe-v2: 1.5
+  ur:
+    worldspeech: 0.0
+    yodas3: 0.0
+  ar:
+    sada22-msa: 0.0
+    meta: 0.10
+lang_source_max_share:
+  en:
+    globe-v2: 0.12
+  pl:
+    mc-speech-pl: 0.25
+  fa:
+    mana-tts: 0.25
+  uk:
+    opentts-oleksa: 0.15
+    opentts-tetiana: 0.15
+
+# Control #5: Within-language per-clip quality weighting (auto-loads sibling train_row_idx.npy; neutral 1.0 for appended v5.2 rows)
+clip_quality_path: scratch/data-audit-v52/clip_quality_v52.npz
+clip_quality_strength: 1.0
+clip_quality_min_mult: 0.25
+clip_quality_max_mult: 2.0

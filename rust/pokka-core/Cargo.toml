@@ -7,19 +7,25 @@ description = "Portable pure-Rust CPU (NEON/AVX2/WASM-SIMD128) and WebGPU infere
 
 [features]
 default = ["parallel"]
-parallel = ["dep:rayon"]
-wgpu-gpu = ["dep:wgpu", "dep:bytemuck", "dep:pollster"]
+parallel = []
+wgpu-gpu = ["dep:wgpu", "dep:bytemuck", "dep:pollster", "dep:metal", "dep:objc"]
 wgpu-web = ["dep:wgpu", "dep:bytemuck"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 half = "2"
+ndarray = "0.16"
 realfft = "3"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 unicode-normalization = "0.1"
-regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl", "perf"] }
-rayon = { version = "1", optional = true }
+regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl", "unicode-bool", "perf"] }
 wgpu = { version = "24", optional = true }
 bytemuck = { version = "1", features = ["derive"], optional = true }
 pollster = { version = "0.4", optional = true }
+unicode-script = "0.5.9"
+unicode-general-category = "1.1.0"
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+metal = { version = "0.31", optional = true }
+objc = { version = "0.2", optional = true }

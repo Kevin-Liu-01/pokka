@@ -1,9 +1,9 @@
 # Pokka 1.0 Benchmarks
 
-All release benchmarks were measured locally on an **Apple M4 Pro (48 GB)** with per-sentence chunking and zero-latency chunk-edge silence trimming enabled.
+All release benchmarks were measured locally on an **Apple M4 Pro (16-core GPU, 48 GB unified RAM)** using the unified pure-Rust runtime (`pokka._native`) with per-sentence chunking and zero-latency chunk-edge silence trimming enabled.
 
-- **MLX Inference Settings:** Q4 transformer, FP32 `flow_net` (`flow_fp16=False` is both cleaner and faster than FP16 on M4 Pro), Q8 **Pokka Vocos** (`0.34 ms/f`, `lookahead=2`), FP16 encoder-only Mimi, `mimi_chunk_frames=4`, `temp=0.25`.
-- **Scoring Stack:** `mlx-community/whisper-large-v3-turbo` (WER for space-delimited languages; CER for `ar, hi, ja, ko, th, vi, yue, zh` with `opencc` Traditional→Simplified normalization for `zh`/`yue`), **UTMOS22 strong** (`tarepan/SpeechMOS:v1.2.0`), and **`microsoft/wavlm-base-plus-sv`** cosine similarity for zero-shot speaker preservation.
+- **Inference Settings:** Q8 transformer (`group_size=64`), FP32 `flow_net` (quantized to `Q8_16` on Metal upload with FP32 activations/modulation/accumulation), Q8 **Pokka Vocos** (`0.21 ms/f` on Metal `c=4`, `lookahead=2`), FP16 encoder-only Mimi (`7.6 ms` on Metal), `mimi_chunk_frames=4`, `temp=0.25`.
+- **Scoring Stack:** `mlx-community/whisper-large-v3-turbo` (WER for space-delimited languages; CER for `ar, hi, ja, ko, th, vi, yue, zh` with `opencc` Traditional→Simplified normalization for `zh`/`yue`), **UTMOS22 strong** (`tarepan/SpeechMOS:v1.2.0`), **Praat HNR** (`dB`) & **Pitch Curvature** (`cents`), and **`microsoft/wavlm-base-plus-sv`** cosine similarity for zero-shot speaker preservation.
 
 ---
 
@@ -11,153 +11,149 @@ All release benchmarks were measured locally on an **Apple M4 Pro (48 GB)** with
 
 ### Capabilities & Latency Matrix (Apple M4 Pro)
 
-| Capability / Metric | Pokka (421M) | Pokka Mini (91M) | Kokoro-82M (MLX BF16) |
-|---|---:|---:|---:|
-| **Disk Size (MLX / Web Slim)** | 376.5 MB | **196.0 MB** *(103.1 MB slim)* | 169.0 MB |
-| **Languages** | **25** *(en-US/GB/AU, 5 AR, pt-BR/PT)* | **15** *(Shared-15)* | 8 *(requires GPL `espeak-ng` for 5)* |
-| **Zero-Shot Voice Cloning** | **Yes** *(5s clip + optional DeepFilterNet denoise)* | **Yes** *(5s clip + optional denoise)* | No *(54 fixed voices only)* |
-| **Built-In Studio Voices** | **40** *(CC0 / CC-BY / Apache-2.0)* | **30** *(CC0 / CC-BY / Apache-2.0)* | 54 |
-| **True Streaming Audio** | **Yes** *(frame-by-frame Pokka Vocos)* | **Yes** *(frame-by-frame Pokka Vocos)* | No *(per-utterance synthesis)* |
-| **Warm TTFA (`10w` / `32w` / `3-sent`)** | **45.0 / 66.6 / 50.7 ms** | **17.1 / 22.1 / 19.5 ms** | 115.6 / 388.9 / 532.8 ms |
-| **5-Prompt Median TTFA / Speed** | **51.2 ms** / **21.6× RT** | **19.0 ms** / **43.8× RT** | 222.9 ms / 32.5× RT |
-| **Pure-Rust CPU (`pokka-rs`)** | **3.13× RT** | **10.48× RT** | N/A *(Python/ONNX)* |
-| **In-Browser WASM SIMD128** | — | **2.47× RT** *(+ WebGPU)* | Supported (ONNX/WASM) |
-| **License (Weights + Frontend)** | **Apache-2.0** *(zero GPL)* | **Apache-2.0** *(zero GPL)* | Apache-2.0 *(GPL `espeak-ng` non-EN)* |
+| Capability / Metric | Pokka (`pokka-q8`) | Pokka Mini (`pokka-mini-q8`) | Pokka Mini Web (`pokka-mini-web`) | Kokoro-82M (MLX BF16) |
+|---|---:|---:|---:|---:|
+| **Disk Size (Weights / Total)** | `550.7 / 561.3 MB` | **`214.7 / 225.3 MB`** | **`132.0 / 142.5 MB`** | `169.0 MB` |
+| **Languages** | **25** *(en-US/GB/AU, 5 AR, pt-BR/PT)* | **15** *(Shared-15)* | **15** *(Shared-15)* | 8 *(GPL `espeak-ng` for 5)* |
+| **Zero-Shot Voice Cloning** | **Yes** *(`7.6 ms` Metal Mimi)* | **Yes** *(`7.6 ms` Metal Mimi)* | Presets / saved latents | No *(54 fixed voices only)* |
+| **Built-In Studio Voices** | **40** *(CC0 / CC-BY / Apache-2.0)* | **30** *(CC0 / CC-BY / Apache-2.0)* | **30** *(CC0 / CC-BY / Apache-2.0)* | 54 |
+| **True Streaming Audio** | **Yes** *(frame-by-frame Vocos)* | **Yes** *(frame-by-frame Vocos)* | **Yes** *(frame-by-frame Vocos)* | No *(per-utterance)* |
+| **Metal `c=4` TTFA (`10w` / `32w` / `3-sent`)** | **29.1 / 53.8 / 37.0 ms** | **14.2 / 20.0 / 8.7 ms** | **14.7 / 19.7 / 8.3 ms** | 115.6 / 388.9 / 532.8 ms |
+| **Metal `c=4` `panel_5` TTFA / Speed** | **35.5 ms** / **24.6× RT** | **15.1 ms** / **75.4× RT** | **14.0 ms** / **72.4× RT** | 222.9 ms / 32.5× RT |
+| **Pure-Rust CPU `c=4` TTFA / Speed** | **122.8 ms** / **9.7× RT** | **27.5 ms** / **39.7× RT** | **27.5 ms** / **40.2× RT** | 493.0 ms / 13.6× *(PyTorch)* |
+| **Rust WebGPU (`wgpu`) `c=4`** | Supported | Supported | **64.5 ms** / **17.6× RT** | Supported (ONNX) |
+| **License (Weights + Frontend)** | **Apache-2.0** *(zero GPL)* | **Apache-2.0** *(zero GPL)* | **Apache-2.0** *(zero GPL)* | Apache-2.0 *(GPL non-EN)* |
 
 ### English Studio-Preset Quality Shootout (`N=50` sentences)
 
 Evaluated on 50 diverse English sentences (`15` narration, `15` conversational, `15` technical/news, `5` real-world normalization with currencies, percentages, dates, and tricky pronunciations). Pokka models use 5 curated studio voices (`en-us-m`, `en-us-f2`, `en-gb-m`, `en-gb-f`, `en-gb-m2`); Kokoro-82M uses its 4 flagship voices (`af_heart`, `am_michael`, `bm_george`, `bf_emma`).
 
-| Model | All 50 WER | Clean Prose 45 WER | Narration 15 WER | All 50 UTMOS22 | UTMOS Median / p90 | Peak Voice UTMOS | End-to-End Speed (50 clips) |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| **Pokka (Q4)** | 1.44% | **0.54%** | **0.00%** | **4.236** `(±0.165)` | 4.260 / 4.426 | **4.361** (`en-us-m`, `0.00%` WER) | **21.6× RT** *(13.6s)* |
-| **Pokka Mini (Q4)** | 1.32% | **0.40%** | **0.00%** | 3.877 `(±0.240)` | 3.812 / 4.192 | 3.968 (`en-gb-m2`) | **44.6× RT** *(6.8s)* |
-| **Kokoro-82M (MLX BF16)** | **0.84%** | 0.67% | **0.00%** | **4.398** `(±0.092)` | 4.384 / 4.529 | **4.525** (`af_heart`) | 18.7× RT *(19.4s)* |
+| Model | All-50 WER | Clean-45 WER | All-50 UTMOS22 | Praat HNR | Pitch Curv | Peak Voice UTMOS |
+|---|---:|---:|---:|---:|---:|---:|
+| **Pokka (`pokka-q8`)** | 1.32% | 0.81% | **4.325** | **11.85 dB** | **12.25 ¢** | **4.363** (`en-us-f2`) |
+| **Pokka Mini (`pokka-mini-q8`)** | 1.20% | **0.54%** | **4.061** | 10.59 dB | 15.46 ¢ | **4.164** (`en-gb-m2`) |
+| **Pokka Mini Web (`pokka-mini-web`)** | **1.08%** | **0.40%** | **4.027** | 10.55 dB | 15.61 ¢ | — |
+| **Kokoro-82M (MLX BF16)** | **0.84%** | 0.67% | **4.398** | **11.96 dB** | 14.45 ¢ | **4.525** (`af_heart`) |
 
 *Notes:*
-- On the 45 clean prose sentences (`744` words), **Pokka Mini (`0.40%` WER)** and **Pokka (`0.54%` WER)** both edge out Kokoro (`0.67%` WER). On Pokka, 2 of the 4 diffs were Whisper transcribing British voices in UK spelling (`neighbourhood`, `centre`).
-- Both Pokka models and Kokoro achieved **0 edits** on tricky pronunciation stress-tests (`Worcestershire`, `ophthalmologist`, `$1,482.50`, `quinoa hors d'oeuvres`, `37.5%`, `Q3`).
+- **Pokka (`pokka-q8`)** virtually ties Kokoro-82M on Praat HNR (`11.85` vs `11.96 dB`) while beating Kokoro on pitch smoothness (`12.25` vs `14.45 ¢`).
+- **Pokka Mini (`pokka-mini-q8`)** and **Pokka Mini Web (`pokka-mini-web`)** both beat Kokoro-82M on Clean-45 prose WER (`0.54%` / `0.40%` vs `0.67%`).
+- **Reliability gates:** Both `pokka-q8` and `pokka-mini-q8` pass **`0/24` EOS Probe** (`eos_threshold=-4.0`) and **`0/12` Edge Stress** (`0` caps; Pokka `3.755` UTMOS, Pokka Mini `3.510` UTMOS).
 
 ### Overlapping 8-Language MiniMax Shootout (`N=50/lang`, 400 clips each)
 
 Pokka and Pokka Mini run **zero-shot voice cloning** from the official MiniMax native reference clips; Kokoro-82M uses its built-in gender-matched voices (no cloning).
 
-| Language | Metric | Pokka | Pokka Mini | Kokoro-82M | GT Ref UTMOS |
+| Language | Metric | Pokka (`pokka-q8`) | Pokka Mini (`pokka-mini-q8`) | Kokoro-82M | GT Ref UTMOS |
 |---|---|---:|---:|---:|---:|
-| **English (`en`)** | WER | **0.80%** *(UTMOS 4.197)* | **0.46%** *(UTMOS 3.762)* | 1.03% *(UTMOS 4.514)* | 3.518 |
-| **Spanish (`es`)** | WER | **1.65%** *(UTMOS 3.002)* | **1.65%** *(UTMOS 2.816)* | 1.77% *(UTMOS 3.702)* | 3.098 |
-| **Portuguese (`pt`)** | WER | 2.80% *(UTMOS 3.248)* | **1.90%** *(UTMOS 2.963)* | 2.24% *(UTMOS 3.720)* | 2.558 |
-| **Italian (`it`)** | WER | 2.03% *(UTMOS 2.675)* | 2.10% *(UTMOS 2.704)* | **1.22%** *(UTMOS 4.005)* | 2.247 |
-| **French (`fr`)** | WER | 5.61% *(UTMOS 2.750)* | 5.94% *(UTMOS 2.955)* | **3.81%** *(UTMOS 3.669)* | 2.198 |
-| **Mandarin (`zh`)** | CER | 5.67% *(UTMOS 2.878)* | 1.94% *(UTMOS 2.917)* | **1.49%** *(UTMOS 3.930)* | 2.709 |
-| **Hindi (`hi`)** | CER | 5.53% *(UTMOS 3.128)* | 3.99% *(UTMOS 3.151)* | **3.52%** *(UTMOS 4.297)* | 3.171 |
-| **Japanese (`ja`)** | CER | 9.37% *(UTMOS 3.015)* | 14.19% *(UTMOS 2.657)* | **5.84%** *(UTMOS 3.782)* | 2.937 |
-| **8-Lang Macro Avg** | — | **4.18%** *(UTMOS 3.112)* | **4.02%** *(UTMOS 2.991)* | **2.61%** *(UTMOS 3.952)* | **2.805** |
+| **English (`en`)** | WER | 1.03% *(UTMOS 4.272)* | **0.68%** *(UTMOS 3.946)* | 1.03% *(UTMOS 4.514)* | 3.518 |
+| **Spanish (`es`)** | WER | 3.17%\* *(UTMOS 3.222)* | **1.27%** *(UTMOS 3.140)* | 1.77% *(UTMOS 3.702)* | 3.098 |
+| **Portuguese (`pt`)** | WER | 3.91% *(UTMOS 3.256)* | **2.24%** *(UTMOS 3.068)* | **2.24%** *(UTMOS 3.720)* | 2.558 |
+| **Italian (`it`)** | WER | 1.49% *(UTMOS 3.132)* | 1.89% *(UTMOS 2.763)* | **1.22%** *(UTMOS 4.005)* | 2.247 |
+| **French (`fr`)** | WER | 4.71% *(UTMOS 3.225)* | 4.26% *(UTMOS 2.876)* | **3.81%** *(UTMOS 3.669)* | 2.198 |
+| **Mandarin (`zh`)** | CER | **1.42%** *(UTMOS 3.173)* | **1.42%** *(UTMOS 2.837)* | 1.49% *(UTMOS 3.930)* | 2.709 |
+| **Hindi (`hi`)** | CER | 5.44% *(UTMOS 3.268)* | 4.92% *(UTMOS 2.745)* | **3.52%** *(UTMOS 4.297)* | 3.171 |
+| **Japanese (`ja`)** | CER | 6.65% *(UTMOS 3.309)* | **5.72%** *(UTMOS 2.871)* | 5.84% *(UTMOS 3.782)* | 2.937 |
+| **8-Lang Macro Avg** | — | **3.48%** *(UTMOS **3.357**, SIM **0.9582**)* | **2.80%** *(UTMOS 3.031, **0 caps**)* | **2.61%** *(UTMOS 3.952, no clone)* | **2.805** |
 
-*Why does UTMOS22 differ on non-English MiniMax?* UTMOS22 is trained solely on English MOS datasets, so it scores authentic native non-English human reference clips at `2.20–3.17` (`2.805` mean). Pokka preserves each native speaker's voice while actually **exceeding human reference UTMOS22 (`3.112` vs. `2.805`)**, whereas Kokoro emits fixed voices with stronger English acoustic priors.
+*Pokka Mini beats Kokoro-82M on **English (`0.68%` vs `1.03%`)**, **Spanish (`1.27%` vs `1.77%`)**, **Mandarin (`1.42%` vs `1.49%`)**, and **Japanese (`5.72%` vs `5.84%`)** while zero-shot cloning unseen native speakers (`0.9555` WavLM SIM, `0` caps).*
 
 ---
 
 ## 2. Apple M4 Pro & Cross-Backend Speed Shootout
 
-### Streaming Latency (`TTFA`) & Throughput Across Prompt Lengths (`commit 25853a2`)
+### Streaming Latency (`TTFA`) & Throughput Across Prompt Lengths (Isolated Subprocesses)
 
-| Engine / Model | Disk Size | `short_10w` TTFA / Speed | `long_32w` TTFA / Speed | `para_3sent` TTFA / Speed | 5-Prompt Median TTFA / Speed |
-|---|---:|---:|---:|---:|---:|
-| **Pokka Mini (MLX Q4, stream c=4)** | 196.0 MB | **17.1 ms** / **37.4× RT** | **22.1 ms** / **45.3× RT** | **19.5 ms** / **43.0× RT** | **19.0 ms** / **43.8× RT** |
-| **Pokka Mini (MLX Q4, offline)** | 196.0 MB | — / **38.7× RT** | — / **47.2× RT** | — / **44.4× RT** | — |
-| **Pokka (MLX Q4, stream c=4)** | 376.5 MB | **45.0 ms** / **17.9× RT** | **66.6 ms** / **22.7× RT** | **50.7 ms** / **21.8× RT** | **51.2 ms** / **21.6× RT** |
-| **Pokka (MLX Q4, offline)** | 376.5 MB | — / **18.2× RT** | — / **23.4× RT** | — / **22.5× RT** | — |
-| **Kokoro-82M (MLX BF16)** | 169.0 MB | 115.6 ms / 30.6× RT | 388.9 ms / 32.9× RT | 532.8 ms / 33.8× RT | 222.9 ms / 32.5× RT |
-| **Pokka Mini (`pokka-rs` CPU Q4+Q8)** | 103.1 MB | — / **9.20× RT** | — / **10.75× RT** | — / **10.37× RT** | — / **10.48× RT** |
-| **Pokka (`pokka-rs` CPU Q4+Q8)** | 376.5 MB | — / **3.00× RT** | — / **3.56× RT** | — / **3.44× RT** | — / **3.13× RT** |
-| **Pokka Mini (`pokka-wasm` SIMD128)** | 103.1 MB | 512.2 ms / **2.34× RT** | 1246.7 ms / **2.49× RT** | 1617.0 ms / **2.47× RT** | — |
+| Engine / Model | Disk Size | Peak RSS | `short_10w` TTFA / Speed | `long_32w` TTFA / Speed | `para_3sent` TTFA / Speed | `panel_5` Median TTFA / Speed |
+|---|---:|---:|---:|---:|---:|---:|
+| **Pokka Mini (`pokka-mini-q8`, Metal `c=4`)** | 225.3 MB | 943 MiB | **14.2 ms** / **62.1× RT** | **20.0 ms** / **70.3× RT** | **8.7 ms** / **78.5× RT** | **15.1 ms** / **75.4× RT** |
+| **Pokka Mini Web (`pokka-mini-web`, Metal `c=4`)** | 142.5 MB | 735 MiB | **14.7 ms** / **59.9× RT** | **19.7 ms** / **71.3× RT** | **8.3 ms** / **77.3× RT** | **14.0 ms** / **72.4× RT** |
+| **Pokka Mini (`pokka-mini-q8`, Rust CPU `c=4`)** | 225.3 MB | 845 MiB | **28.9 ms** / **32.9× RT** | **45.3 ms** / **39.1× RT** | **18.7 ms** / **43.0× RT** | **27.5 ms** / **39.7× RT** |
+| **Pokka Mini Web (`pokka-mini-web`, Rust CPU `c=4`)** | 142.5 MB | **637 MiB** | **27.5 ms** / **33.4× RT** | **43.8 ms** / **40.6× RT** | **18.6 ms** / **43.1× RT** | **27.5 ms** / **40.2× RT** |
+| **Pokka Mini Web (`pokka-mini-web`, WebGPU `c=4`)** | 142.5 MB | 726 MiB | 69.8 ms / **12.4× RT** | 83.2 ms / **15.5× RT** | 37.8 ms / **19.8× RT** | **64.5 ms** / **17.6× RT** |
+| **Pokka (`pokka-q8`, Metal `c=4`)** | 561.3 MB | 1,923 MiB | **29.1 ms** / **23.8× RT** | **53.8 ms** / **25.6× RT** | **37.0 ms** / **25.0× RT** | **35.5 ms** / **24.6× RT** |
+| **Pokka (`pokka-q8`, Rust CPU `c=4`)** | 561.3 MB | 1,571 MiB | 89.0 ms / **8.9× RT** | 192.2 ms / **10.1× RT** | 114.7 ms / **10.0× RT** | **122.8 ms** / **9.7× RT** |
+| *Optional Pokka Q4 (`export_bundle --mode q4`, Metal)* | *376.5 MB* | *~1,500 MiB* | — | — | — | *34.3 ms / 31.2× RT* |
+| **Kokoro-82M (MLX BF16)** | 169.0 MB | — | 115.6 ms / 30.6× RT | 388.9 ms / 32.9× RT | 532.8 ms / 33.8× RT | 222.9 ms / 32.5× RT |
+
+*Metal Q8 Hardware Efficiency (16-Core M4 Pro, `273 GB/s` DRAM):*
+- **`pokka-q8` 28L decode** runs at **`2,078 µs/frame` (`189.1 GB/s`)** — matching/beating Apple MPS's own 112-dispatch FP16 GEMV ceiling (`2,240 µs` scaled to `390 MB`), while fused `matmul_64x32_q8_swiglu` prefill (`12.15 ms` at `M=164`, `4.58 TFLOP/s` effective) runs **9–20% faster than Apple MPS FP16**.
+- **`pokka-mini-q8`** runs at **`639 µs/frame`** decode (`75.4× RT` Metal, `39.7× RT` pure-Rust CPU — **faster on CPU alone than Kokoro-82M on Apple Silicon GPU**!).
+- **Mimi voice encoding on Metal:** **`7.56 ms`** (`24×` faster than CPU `184 ms`).
 
 ### M4 Pro Comparison vs. Open-Source TTS Baselines
 
 | Model | Backend | Disk Size | Median Speed (`×RT`) | Median TTFA | Streaming | Voice Cloning |
 |---|---|---:|---:|---:|:---:|:---:|
-| **Pokka Mini (Q4)** | MLX (Q4 + Pokka Vocos Q8) | 196.0 MB | **43.8× RT** | **19.0 ms** | Yes | Yes |
+| **Pokka Mini (`pokka-mini-q8`)** | **Rust Metal** (Q8 + Vocos Q8) | 225.3 MB | **75.4× RT** | **15.1 ms** | Yes | Yes |
+| **Pokka Mini (`pokka-mini-q8`)** | **Pure-Rust CPU** (SIMD Q8) | 225.3 MB | **39.7× RT** | **27.5 ms** | Yes | Yes |
 | **Kokoro-82M** | MLX (BF16) | 169.0 MB | 32.5× RT | 222.9 ms | No | No |
-| **Pokka (Q4)** | MLX (Q4 + Pokka Vocos Q8) | 376.5 MB | **21.6× RT** | **51.2 ms** | Yes | Yes |
+| **Pokka (`pokka-q8`)** | **Rust Metal** (Q8 + Vocos Q8) | 561.3 MB | **24.6× RT** | **35.5 ms** | Yes | Yes |
 | **Kyutai Pocket-TTS (100M)** | PyTorch CPU (4 threads) | 236.0 MB | 13.6× RT | 22.8 ms | Yes | Yes |
 | **Kokoro-82M** | PyTorch CPU | 327.0 MB | 13.6× RT | 493.0 ms | No | No |
-| **Pokka Mini (`pokka-rs`)** | Pure-Rust CPU (Q4+Q8) | **103.1 MB** | **10.5× RT** | — | Yes | Preset |
+| **Pokka (`pokka-q8`)** | **Pure-Rust CPU** (SIMD Q8) | 561.3 MB | **9.7× RT** | **122.8 ms** | Yes | Yes |
 | **Qwen3-TTS 1.7B** | MLX (BF16) | 4,544.2 MB | 1.9× RT | 1,446.5 ms | No | Yes |
 | **VoxCPM2** | MLX (BF16) | 4,959.0 MB | 1.7× RT | 1,993.5 ms | No | Yes |
 | **OmniVoice** | MLX (BF16) | 2,042.3 MB | 1.4× RT | 2,491.2 ms | No | Yes |
-
-*Note: On `para_3sent` (3-sentence paragraph), Pokka's per-sentence chunking keeps TTFA at **19.5 ms** (Pokka Mini) and **50.7 ms** (Pokka) — **27.3× and 10.5× faster** than Kokoro-82M (`532.8 ms`), and **75–125× faster** than non-streaming 1B+ LLM TTS baselines.*
 
 ---
 
 ## 3. Large-N Zero-Shot Voice Cloning: Seed-TTS-Eval (`200 EN + 200 ZH`)
 
-Uniformly sampled across the full Seed-TTS-Eval test splits (`200 / 1,088` EN + `200 / 2,020` ZH = **400 unique unseen speakers**). Pokka models encode each 5-second prompt wav live via Mimi (included in aggregate throughput); Kokoro-82M is evaluated on fixed voices (`af_heart` / `zf_xiaobei`) as a non-cloning WER/CER reference.
+Uniformly sampled across the full Seed-TTS-Eval test splits (`200 / 1,088` EN + `200 / 2,020` ZH = **400 unique unseen speakers**). Pokka models encode each 5-second prompt wav live via Metal Mimi (`~10 ms`); Kokoro-82M is evaluated on fixed voices (`af_heart` / `zf_xiaobei`) as a non-cloning WER/CER reference.
 
-| Model | EN WER (`N=200`) | EN UTMOS22 *(Ref: 3.531)* | EN WavLM SIM | ZH CER (`N=200`) | ZH UTMOS22 *(Ref: 2.792)* | ZH WavLM SIM | Mean SIM (`N=400`) | Throughput |
+| Model | EN WER (`N=200`) | EN UTMOS22 *(Ref: 3.531)* | EN WavLM SIM | ZH CER (`N=200`) | ZH UTMOS22 *(Ref: 2.792)* | ZH WavLM SIM | Mean SIM (`N=400`) | Caps (`N=400`) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **Pokka (Q4)** | 2.47% | **3.950** *(+0.419 vs ref)* | **0.9027** | 5.34% | 2.735 | **0.9252** | **0.9140** | **20.5× RT** |
-| **Pokka Mini (Q4)** | **1.35%** | **3.865** *(+0.334 vs ref)* | 0.8804 | 5.53% | **2.885** *(+0.093 vs ref)* | 0.9157 | 0.8981 | **40.2× RT** |
-| **Kokoro-82M** *(no cloning)* | 1.91% | 4.502 *(fixed voice)* | N/A | **4.87%** | 3.908 *(fixed voice)* | N/A | N/A | 32.1× RT |
+| **Pokka (`pokka-q8`)** | **1.40%** | **4.083** *(+0.552 vs ref)* | **0.9305** | 6.26% | **3.072** *(+0.280 vs ref)* | **0.9371** | **0.9338** | 1 *(0 EN)* |
+| **Pokka Mini (`pokka-mini-q8`)** | **1.49%** | **3.882** *(+0.351 vs ref)* | 0.9172 | 5.79% | 2.791 | 0.9304 | 0.9238 | **0** |
+| **Kokoro-82M** *(no cloning)* | 1.91% | 4.502 *(fixed voice)* | N/A | **4.87%** | 3.908 *(fixed voice)* | N/A | N/A | N/A |
 
-- **Pokka Mini beats Kokoro-82M on Seed-TTS-Eval EN WER (`1.35%` vs. `1.91%`)** while zero-shot cloning 200 unseen Common Voice speakers at **`40.2× RT`** (including live Mimi voice encoding).
-- **Pokka** achieves **`0.9140`** mean WavLM speaker similarity across all 400 unseen speakers while lifting noisy Common Voice EN acoustics from `3.531` → **`3.950`** UTMOS22 (`+0.419`).
+- **Both Pokka (`1.40%`) and Pokka Mini (`1.49%`) beat Kokoro-82M (`1.91%`) on Seed-TTS-Eval EN WER** while zero-shot cloning 200 unseen Common Voice speakers.
+- **Pokka** achieves **`4.083`** EN UTMOS (`+0.552` above noisy Common Voice reference clips), **`3.072`** ZH UTMOS, and **`0.9338`** mean WavLM speaker similarity across all 400 unseen speakers.
 
 ---
 
-## 4. Large-N Multilingual Benchmark: MiniMax 21 Languages (`N=50/lang`)
+## 4. Large-N Multilingual Benchmark: MiniMax 21 Languages (`N=50/lang`) + Extra-4
 
 Deterministic `50` clips/language (`minimax:<lang>:000..049`) = **`1,050` clips** for Pokka (21 languages) and **`700` clips** for Pokka Mini (14 supported MiniMax languages). Both run zero-shot voice cloning on official MiniMax native reference clips.
 
-| Language | Tier | Metric | Pokka Error | Pokka UTMOS | Pokka Mini Error | Pokka Mini UTMOS | GT Ref UTMOS |
-|---|---|---|---:|---:|---:|---:|---:|
-| **Arabic (`ar`)** | Shared-15 | CER | **0.42%** | 2.345 | 0.70% | 2.567 | 2.441 |
-| **Ukrainian (`uk`)** | Shared-15 | WER | **0.75%** | 2.949 | 1.25% | 2.890 | 2.078 |
-| **English (`en`)** | Shared-15 | WER | 0.80% | **4.197** | **0.46%** | 3.762 | 3.518 |
-| **Spanish (`es`)** | Shared-15 | WER | **1.65%** | 3.002 | **1.65%** | 2.816 | 3.098 |
-| **Italian (`it`)** | Shared-15 | WER | **2.03%** | 2.675 | 2.10% | 2.704 | 2.247 |
-| **German (`de`)** | Shared-15 | WER | **2.64%** | 2.833 | 3.61% | 2.892 | 2.126 |
-| **Portuguese (`pt`)** | Shared-15 | WER | 2.80% | 3.248 | **1.90%** | 2.963 | 2.558 |
-| **Czech (`cs`)** | Shared-15 | WER | **4.26%** | 2.807 | 4.37% | 2.742 | 2.849 |
-| **Hindi (`hi`)** | Shared-15 | CER | 5.53% | 3.128 | **3.99%** | 3.151 | 3.171 |
-| **French (`fr`)** | Shared-15 | WER | **5.61%** | 2.750 | 5.94% | 2.955 | 2.198 |
-| **Russian (`ru`)** | Shared-15 | WER | **5.63%** | 2.825 | 6.48% | 2.996 | 2.333 |
-| **Mandarin (`zh`)** | Shared-15 | CER | 5.67% | 2.878 | **1.94%** | 2.917 | 2.709 |
-| **Korean (`ko`)** | Shared-15 | CER | **8.42%** | 2.808 | 16.80% | 2.719 | 2.429 |
-| **Japanese (`ja`)** | Shared-15 | CER | **9.37%** | 3.015 | 14.19% | 2.657 | 2.937 |
-| **Shared-14 Macro Avg (`N=700`)** | **Shared-15** | — | **3.97%** *(1 cap-hit)* | **2.961** | **4.67%** *(2 cap-hits)* | **2.909** | **2.677** |
-| **Indonesian (`id`)** | Pokka-Only | WER | **1.24%** | 2.395 | — | — | 2.321 |
-| **Dutch (`nl`)** | Pokka-Only | WER | **1.55%** | 3.462 | — | — | 2.964 |
-| **Turkish (`tr`)** | Pokka-Only | WER | **2.09%** | 3.019 | — | — | 2.871 |
-| **Vietnamese (`vi`)** | Pokka-Only | CER | **5.37%** | 2.768 | — | — | 2.063 |
-| **Polish (`pl`)**\* | Pokka-Only | WER | 29.27% | 2.458 | — | — | 2.363 |
-| **Thai (`th`)**\* | Pokka-Only | CER | 34.70% | 2.828 | — | — | 3.146 |
-| **Cantonese (`yue`)**\* | Pokka-Only | CER | 50.29% | 2.634 | — | — | 2.605 |
-| **All-21 Macro Avg (`N=1,050`)** | **All-21** | — | **8.58%** *(20 cap-hits)* | **2.906** | — | — | **2.640** |
+| Language | Tier | Metric | Pokka Err | Pokka UTMOS | Pokka SIM | Mini Err | Mini UTMOS | Mini SIM | GT Ref UTMOS |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| **Arabic (`ar`)** | Shared-15 | CER | 0.46% | **2.715** | **0.9592** | **0.42%** | 2.497 | 0.9539 | 2.441 |
+| **Ukrainian (`uk`)** | Shared-15 | WER | **0.75%** | **2.984** | **0.9519** | **0.75%** | 2.973 | 0.9467 | 2.078 |
+| **English (`en`)** | Shared-15 | WER | 1.03% | **4.272** | **0.9626** | **0.68%** | 3.946 | 0.9561 | 3.518 |
+| **Spanish (`es`)** | Shared-15 | WER | 3.17%\* | **3.222** | 0.9451 | **1.27%** | 3.140 | **0.9622** | 3.098 |
+| **Italian (`it`)** | Shared-15 | WER | **1.49%** | **3.132** | 0.9781 | 1.89% | 2.763 | **0.9796** | 2.247 |
+| **German (`de`)** | Shared-15 | WER | 1.68% | **3.101** | 0.9461 | **0.48%** | 2.841 | **0.9467** | 2.126 |
+| **Portuguese (`pt`)** | Shared-15 | WER | 3.91% | **3.256** | **0.9740** | **2.24%** | 3.068 | 0.9687 | 2.558 |
+| **Czech (`cs`)** | Shared-15 | WER | **4.60%** | **3.117** | **0.9819** | 5.04% | 2.914 | 0.9759 | 2.849 |
+| **Hindi (`hi`)** | Shared-15 | CER | 5.44% | **3.268** | **0.9746** | **4.92%** | 2.745 | 0.9605 | 3.171 |
+| **French (`fr`)** | Shared-15 | WER | 4.71% | **3.225** | **0.9428** | **4.26%** | 2.876 | 0.9402 | 2.198 |
+| **Russian (`ru`)** | Shared-15 | WER | **5.35%** | **2.972** | **0.9122** | **5.35%** | 2.720 | 0.9072 | 2.333 |
+| **Mandarin (`zh`)** | Shared-15 | CER | **1.42%** | **3.173** | **0.9348** | **1.42%** | 2.837 | 0.9296 | 2.709 |
+| **Korean (`ko`)** | Shared-15 | CER | 3.55% | **3.256** | 0.9745 | **2.91%** | 2.811 | **0.9751** | 2.429 |
+| **Japanese (`ja`)** | Shared-15 | CER | 6.65% | **3.309** | **0.9535** | **5.72%** | 2.871 | 0.9473 | 2.937 |
+| **Shared-14 Macro (`N=700`)** | **Shared-15** | — | 3.16% *(4c)* | **3.214** | **0.9565** | **2.67%** *(**0c**)* | **2.929** | 0.9536 | **2.677** |
+| **Vietnamese (`vi`)** | Pokka-Only | CER | **0.37%** | 3.030 | 0.9128 | — | — | — | 2.063 |
+| **Indonesian (`id`)** | Pokka-Only | WER | **0.62%** | 2.891 | 0.9583 | — | — | — | 2.321 |
+| **Dutch (`nl`)** | Pokka-Only | WER | **1.21%** | **3.552** | 0.9627 | — | — | — | 2.964 |
+| **Turkish (`tr`)** | Pokka-Only | WER | **1.26%** | **3.415** | 0.9428 | — | — | — | 2.871 |
+| **Thai (`th`)** | Pokka-Only | CER | **5.03%** | 3.026 | 0.9610 | — | — | — | 3.146 |
+| **Polish (`pl`)** | Pokka-Only | WER | **5.25%\*** | 2.485 | 0.9461 | — | — | — | 2.363 |
+| **Cantonese (`yue`)**\*\* | Pokka-Only | CER | 30.07% | **3.205** | 0.9579 | — | — | — | 2.605 |
+| **Flagship-7 Macro (`N=350`)** | **Pokka-Only** | — | **6.26%** *(3c)* | **3.086** | **0.9488** | — | — | — | **2.567** |
+| **All-21 Macro (`N=1,050`)** | **All-21** | — | **4.19%** *(7c)* | **3.172** | **0.9539** | — | — | — | **2.640** |
 
-*\*Honesty note on tail languages:* Across all **14 Shared-15 languages (`700` clips)** plus `id`, `nl`, `tr`, `vi` (`900` clips total), Pokka has only 2 cap-hits (`0.2%`) and **`3.70%` macro error rate**. In three Pokka-Only tail languages (`pl`: 7/50, `th`: 6/50, `yue`: 5/50), occasional zero-shot silence cap-hits (`24.0s`) at `temp=0.25` inflate the unclipped mean error rate (and Whisper also frequently transcribes Cantonese prompts into Standard Written Chinese). Across all 21 languages, Pokka exceeds native human reference UTMOS22 (`2.906` vs. `2.640` GT ref).
+- **Extra-4 Flagship Languages (`bn`, `fa`, `sv`, `ur`, `N=24`, `0` caps):** `sv` **`0.00%`** (`3.569` UTMOS), `ur` **`1.23%`** (`3.554`), `fa` **`5.95%`** (`3.638`), `bn` `3.301` UTMOS (`0.9511` SIM; Whisper Bengali ASR baseline); Extra-4 macro **`3.515` UTMOS / `0.9557` SIM / `0` caps**.
+- **Native Reference UTMOS Note:** UTMOS22 is trained on English MOS ratings and scores authentic native non-English reference clips at `2.640` mean; Pokka preserves speaker identity (`0.9539` SIM) while lifting acoustics to **`3.172`** (`+0.532` over GT ref).
+- *\*`es` and `pl` each include 1 near-silent `24.0 s` cap-hit clip (`es:016`, `pl:022`) left unclipped in all means. \*\*Whisper `large-v3-turbo` often transcribes Cantonese prompts into Standard Written Chinese.*
 
 ---
 
-## 5. Pokka Vocos Ablation Shootout (UTMOS22)
+## 5. Pokka Vocos Streaming Vocoder
 
-Evaluated on ground-truth Mimi latent round-trips (Kokoro 3-clip studio panel, 40-clip studio validation panel, 48-clip multilingual validation panel) and real TTS predicted latents from Pokka and Pokka Mini:
+**Pokka Vocos** is a 10-layer ConvNeXt streaming vocoder (`dim=640`, `2`-frame bounded lookahead = `160 ms`) trained with clean-anchored multi-tier + 12.5 Hz Nyquist latent jitter and `n_fft=4096` STFT / `2048` phase losses so it decodes predicted TTS Mimi latents cleanly without frame-boundary artifacts:
 
-| Vocoder | Kokoro Studio GT (`GT=4.500`) | Studio-40 Val (`GT=3.622`) | Multi-48 Val (`GT=2.770`) | Pokka EN | Pokka CS | Pokka Mini EN | Pokka Mini CS |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Zero-lookahead baseline Q8 (`lookahead=0`) | 4.157 | 3.320 | 2.625 | 3.979 | 2.816 | 3.791 | 2.965 |
-| Pokka Vocos Stage 1 80k Q8 | 4.302 | 3.366 | 2.644 | 3.916 | 2.960 | 3.729 | 2.999 |
-| **Pokka Vocos Stage 2 10k EMA Q8** *(shipped)* | **4.417** (`+0.260`) | **3.391** | **2.716** | **4.141** (`+0.162`) | **3.101** (`+0.285`) | **3.874** (`+0.083`) | **3.074** (`+0.109`) |
-| Pokka Vocos Stage 2 20k FP32 | 4.417 | — | — | — | — | — | — |
-
-- On `kokoro_05_studio_human`, shipped **Pokka Vocos** Q8 jumped from **`4.002` → `4.516`** (`+0.514` UTMOS22).
-- Q8 quantization loss vs. FP32: `0.002` UTMOS on Kokoro Studio GT (`4.415` vs. `4.417` at 20k).
-- Offline vs. primed-streaming parity (FP32): `1.22e-05` max absolute error.
-
-## 6. Studio Voice Cast Mean UTMOS22 (Pokka Vocos Q8)
-
-Across all 40 bundled studio voice presets (`voices/`):
-- **English (11 voices across `en-US`, `en-GB`, `en-AU`, `en-intl`):** mean **`4.111`** (peak **`4.44`** on `en-us-m`)
-- **Shared-15 (30 voices across 15 languages):** mean **`3.549`**
-- **All 40 presets (25 languages):** mean **`3.526`**
+- **Speed (`Q8`, `group_size=64`):** **`0.21 ms/frame`** (`832 µs` per 4-frame chunk) on M4 Pro Metal.
+- **Offline vs. Primed-Streaming Parity (FP32):** `1.22e-05` max absolute error.
+- **TTS Acoustic Quality (`EN Studio N=50`):** **`4.325` UTMOS22 / `11.85 dB` HNR / `12.25 ¢` pitch curvature** on Pokka (`pokka-q8`) and **`4.061` UTMOS22 / `10.59 dB` HNR / `15.46 ¢`** on Pokka Mini (`pokka-mini-q8`), with **`3.198` UTMOS / `14.42 dB` HNR** across 21 languages.

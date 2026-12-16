@@ -1,43 +1,74 @@
-"""High-level PokkaTTS inference wrapper for Apple Silicon MLX bundles."""
+"""High-level PokkaTTS inference wrapper backed by the unified Rust runtime (`pokka._native`)."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Literal
 
-import mlx.core as mx
 import numpy as np
 
 from pokka.frontend import PokkaV5Frontend
-from pokka.inference.mlx_model import PokkaMiniMLX, load_mini_mlx_package
+from pokka.frontend.frontend import detect_language
+from pokka.inference.rust import RustModel
+from pokka.inference.synthesis import SAMPLE_RATE as AUDIO_SAMPLE_RATE
+
+type Voice = str | Path | np.ndarray | None
 
 _HF_SUBFOLDERS = {
-    "pokka": "pokka-mlx-q4",
-    "default": "pokka-mlx-q4",
-    "flagship": "pokka-mlx-q4",
-    "421m": "pokka-mlx-q4",
-    "mini": "pokka-mini-mlx-q4",
-    "pokka-mini": "pokka-mini-mlx-q4",
-    "mini-12l": "pokka-mini-mlx-q4",
-    "12l": "pokka-mini-mlx-q4",
+    "pokka": "pokka-q8",
+    "default": "pokka-q8",
+    "flagship": "pokka-q8",
+    "421m": "pokka-q8",
+    "pokka-q8": "pokka-q8",
+    "mini": "pokka-mini-q8",
+    "pokka-mini": "pokka-mini-q8",
+    "mini-12l": "pokka-mini-q8",
+    "12l": "pokka-mini-q8",
+    "pokka-mini-q8": "pokka-mini-q8",
+    "web": "pokka-mini-web",
+    "mini-web": "pokka-mini-web",
+    "pokka-mini-web": "pokka-mini-web",
 }
 
-_LEGACY_LOCAL_SUBFOLDERS = {
-    "pokka-mlx-q4": "pokka-v5-421m-mlx-q4",
-    "pokka-mini-mlx-q4": "pokka-mini-v5-12l-mlx-q4",
+_LEGACY_LOCAL_SUBFOLDERS: dict[str, tuple[str, ...]] = {
+    "pokka-q8": ("pokka-1.1-q8", "pokka-mlx-q4", "pokka-v5-421m-mlx-q4"),
+    "pokka-mini-q8": ("pokka-mini-1.1-q8", "pokka-mini-mlx-q4", "pokka-mini-v5-12l-mlx-q4"),
+    "pokka-mini-web": ("pokka-mini-1.1-web", "pokka-mini-v5-12l-web"),
+    "pokka-mlx-q4": ("pokka-v5-421m-mlx-q4",),
+    "pokka-mini-mlx-q4": ("pokka-mini-v5-12l-mlx-q4",),
 }
+
+
+def _bundle_dir(
+    path_or_repo: str | Path, variant: str, revision: str | None, token: str | bool | None
+) -> Path:
+    root = Path(path_or_repo)
+    sub = _HF_SUBFOLDERS.get(variant, variant)
+    if not root.exists():
+        from huggingface_hub import snapshot_download
+
+        snapshot = snapshot_download(
+            repo_id=str(path_or_repo), allow_patterns=[f"{sub}/*"], revision=revision, token=token
+        )
+        return Path(snapshot) / sub
+
+    # A local path may point directly at a bundle or at a multi-model release.
+    for folder in ("", sub, *_LEGACY_LOCAL_SUBFOLDERS.get(sub, ())):
+        if (root / folder / "config.json").is_file():
+            return root / folder
+    return root
 
 
 class PokkaTTS:
-    """Self-contained Pokka TTS engine combining MLX model, Pokka Vocos, voices, and frontend."""
+    """Pokka TTS with shared text processing, voice selection, and streaming via `pokka._native`."""
 
-    SAMPLE_RATE = 24000
+    SAMPLE_RATE = AUDIO_SAMPLE_RATE
 
-    def __init__(self, model: PokkaMiniMLX, frontend: PokkaV5Frontend):
+    def __init__(self, model: RustModel, frontend: PokkaV5Frontend, *, backend: str = "cpu"):
+        self.backend = backend
         self.model = model
         self.frontend = frontend
-        self._denoiser: Any = None
-        self._denoiser_repo: str | None = None
 
     @classmethod
     def from_pretrained(
@@ -45,57 +76,39 @@ class PokkaTTS:
         path_or_repo: str | Path = "bgub/pokka",
         *,
         variant: str = "pokka",
+        backend: Literal["auto", "metal", "wgpu", "cpu"] = "auto",
         revision: str | None = None,
         token: str | bool | None = None,
-    ) -> "PokkaTTS":
-        """Load a Pokka MLX bundle from a local directory or HuggingFace repo ID.
+    ) -> PokkaTTS:
+        """Load a Pokka bundle from a local directory or HuggingFace repo ID.
 
         Args:
-            path_or_repo: Local path to an exported MLX bundle directory, or a HuggingFace
+            path_or_repo: Local path to an exported Pokka bundle directory, or a HuggingFace
                 repo ID such as ``"bgub/pokka"``.
             variant: Bundle variant when downloading from a unified HuggingFace repo
-                (``"pokka"`` / ``"flagship"`` for 25-language Pokka, ``"mini"`` for
-                15-language Pokka Mini, or an explicit subfolder name).
+                (``"pokka"`` / ``"flagship"`` for 25-language Pokka Q8, ``"mini"`` for
+                15-language Pokka Mini Q8, ``"web"`` / ``"mini-web"`` for the slim
+                WebGPU/WASM bundle, or an explicit subfolder name).
+            backend: ``"auto"`` selects native Metal on Apple Silicon when available,
+                then WebGPU, then CPU. Pass ``"metal"``, ``"wgpu"``, or ``"cpu"`` to
+                require a specific backend.
             revision: Optional HuggingFace git revision.
             token: Optional HuggingFace auth token (needed for private repos).
         """
-        local = Path(path_or_repo)
-        if local.exists():
-            pkg_dir = local
-            if not (pkg_dir / "config.json").exists():
-                sub = _HF_SUBFOLDERS.get(variant, variant)
-                legacy_sub = _LEGACY_LOCAL_SUBFOLDERS.get(sub)
-                if (pkg_dir / sub / "config.json").exists():
-                    pkg_dir = pkg_dir / sub
-                elif legacy_sub and (pkg_dir / legacy_sub / "config.json").exists():
-                    pkg_dir = pkg_dir / legacy_sub
-        else:
-            from huggingface_hub import snapshot_download
-
-            sub = _HF_SUBFOLDERS.get(variant, variant)
-            snap = Path(
-                snapshot_download(
-                    repo_id=str(path_or_repo),
-                    allow_patterns=[f"{sub}/*"],
-                    revision=revision,
-                    token=token,
-                )
-            )
-            pkg_dir = snap / sub
-
-        model = load_mini_mlx_package(pkg_dir)
-        tok_path = pkg_dir / "tokenizer-v5.json"
-        assets_dir = pkg_dir / "assets"
-        pin_path = pkg_dir / "frontend-pin.json"
-        if tok_path.exists() and assets_dir.exists():
-            frontend = PokkaV5Frontend(
-                tokenizer_path=tok_path,
-                assets_dir=assets_dir,
-                pin_path=pin_path if pin_path.exists() else None,
-            )
+        if backend not in ("auto", "metal", "wgpu", "cpu"):
+            raise ValueError("backend must be 'auto', 'metal', 'wgpu' or 'cpu'")
+        pkg_dir = _bundle_dir(path_or_repo, variant, revision, token)
+        model = RustModel(pkg_dir, backend)
+        resolved_backend = model.engine.backend
+        tokenizer = pkg_dir / "tokenizer-v5.json"
+        if tokenizer.is_file() and (pkg_dir / "assets").is_dir():
+            frontend = PokkaV5Frontend(tokenizer_path=tokenizer)
         else:
             frontend = PokkaV5Frontend()
-        return cls(model=model, frontend=frontend)
+        frontend.prepare_native()
+        return cls(model=model, frontend=frontend, backend=resolved_backend)
+
+    load_model = from_pretrained
 
     def list_voices(self) -> list[str]:
         return self.model.list_voices()
@@ -103,16 +116,10 @@ class PokkaTTS:
     def voice_info(self, voice_id: str) -> dict[str, Any] | None:
         return self.model.voice_info(voice_id)
 
-    def load_voice(self, voice: str | Path, *, variety: str | None = None) -> mx.array:
+    def load_voice(self, voice: str | Path, *, variety: str | None = None) -> np.ndarray:
         return self.model.load_voice(voice, variety=variety)
 
-    def _get_denoiser(self, repo_id: str) -> Any:
-        if self._denoiser is None or self._denoiser_repo != repo_id:
-            from mlx_audio.sts.utils import load_model as load_sts_model
-
-            self._denoiser = load_sts_model(repo_id)
-            self._denoiser_repo = repo_id
-        return self._denoiser
+    get_voice_state = load_voice
 
     def encode_voice(
         self,
@@ -120,22 +127,16 @@ class PokkaTTS:
         max_seconds: float = 5.0,
         *,
         sample_rate: int = 24000,
-        denoise: bool = False,
-        denoiser_repo: str = "mlx-community/DeepFilterNet-mlx",
-    ) -> mx.array:
+    ) -> np.ndarray:
         """Encode a reference audio clip (array or file path) into a Pokka voice latent.
 
         Args:
             wav_24k: Mono/stereo float waveform or path to an audio file.
             max_seconds: Maximum duration (seconds) to encode (default 5.0).
             sample_rate: Sample rate of ``wav_24k`` when passing a NumPy array (default 24000).
-            denoise: If True, run lightweight speech enhancement (``DeepFilterNet-mlx``,
-                ~70 ms on M4 Pro) on the reference clip before Mimi encoding. Significantly
-                improves output naturalness when cloning noisy microphone recordings.
-            denoiser_repo: HuggingFace repo ID or local path for the MLX denoiser.
         """
-        from scipy.signal import resample_poly
-
+        if not np.isfinite(max_seconds) or max_seconds <= 0:
+            raise ValueError("max_seconds must be positive and finite")
         if isinstance(wav_24k, (str, Path)):
             import soundfile as sf
 
@@ -144,36 +145,33 @@ class PokkaTTS:
             wav = np.asarray(wav_24k, dtype=np.float32)
             sr = int(sample_rate)
 
+        if sr <= 0 or wav.ndim not in (1, 2):
+            raise ValueError("expected mono or multichannel audio at a positive sample rate")
         if wav.ndim > 1:
             wav = wav.mean(axis=-1)
 
-        # Trim before denoising/resampling (keep a tiny margin for filter warm-up)
-        max_in = int(round((max_seconds + 0.25) * sr))
+        max_in = round((max_seconds + 0.25) * sr)
         if len(wav) > max_in:
             wav = wav[:max_in]
 
-        if denoise:
-            df = self._get_denoiser(denoiser_repo)
-            df_sr = int(df.config.sample_rate)
-            wav_df = resample_poly(wav, df_sr, sr).astype(np.float32) if sr != df_sr else wav
-            wav = np.asarray(df.enhance_array(wav_df), dtype=np.float32)
-            sr = df_sr
-
         if sr != self.SAMPLE_RATE:
+            from scipy.signal import resample_poly
+
             wav = resample_poly(wav, self.SAMPLE_RATE, sr).astype(np.float32)
 
         return self.model.encode_voice(wav, max_seconds=max_seconds)
 
     def _resolve_voice(
         self,
-        voice: str | Path | mx.array | None,
+        voice: Voice,
         lang: str,
         variety: str | None,
-    ) -> mx.array:
-        if isinstance(voice, mx.array):
-            return voice
+        text: str,
+    ) -> np.ndarray:
+        if voice is not None and not isinstance(voice, (str, Path)):
+            return np.asarray(voice, dtype=np.float32)
         if voice is None:
-            return self.model.load_voice(lang, variety=variety)
+            voice = detect_language(text) if lang == "auto" else lang
         return self.model.load_voice(voice, variety=variety)
 
     def generate(
@@ -181,13 +179,13 @@ class PokkaTTS:
         text: str,
         lang: str = "en",
         *,
-        voice: str | Path | mx.array | None = None,
+        voice: Voice = None,
         variety: str | None = None,
         temp: float = 0.25,
         **kwargs,
     ) -> tuple[np.ndarray, dict[str, Any]]:
         """Synthesize arbitrary-length text into a 24 kHz float32 waveform."""
-        v = self._resolve_voice(voice, lang, variety)
+        v = self._resolve_voice(voice, lang, variety, text)
         return self.model.generate_text(
             text,
             lang,
@@ -203,13 +201,13 @@ class PokkaTTS:
         text: str,
         lang: str = "en",
         *,
-        voice: str | Path | mx.array | None = None,
+        voice: Voice = None,
         variety: str | None = None,
         temp: float = 0.25,
         **kwargs,
     ) -> Iterator[np.ndarray]:
         """Stream 24 kHz float32 audio chunks for arbitrary-length text."""
-        v = self._resolve_voice(voice, lang, variety)
+        v = self._resolve_voice(voice, lang, variety, text)
         return self.model.stream_text(
             text,
             lang,

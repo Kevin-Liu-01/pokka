@@ -1,4 +1,4 @@
-//! Complete 1:1 pure-Rust port of `pokka/frontend/normalizer.py` (NORMALIZER_VERSION = "5.0.2").
+//! Shared multilingual text normalizer (NORMALIZER_VERSION = "5.0.2").
 //! Covers EN (US/GB/AU), FR, ZH, ES, DE, IT, PT, RU, inline override protection, and Unicode cleanup.
 
 use regex::{Captures, Regex};
@@ -63,31 +63,22 @@ fn is_fr_alnum_or_slash(c: char) -> bool {
 }
 
 fn is_fr_alnum_dot_comma(c: char) -> bool {
-    c.is_ascii_alphanumeric()
-        || c == '.'
-        || c == ','
-        || ('\u{00C0}'..='\u{00FF}').contains(&c)
+    c.is_ascii_alphanumeric() || c == '.' || c == ',' || ('\u{00C0}'..='\u{00FF}').contains(&c)
 }
 
-fn is_emoji_scalar(c: char) -> bool {
-    let u = c as u32;
-    matches!(
-        u,
-        0x1F300..=0x1FAFF
-            | 0x2600..=0x27BF
-            | 0x1F1E6..=0x1F1FF
-            | 0xFE0E..=0xFE0F
-            | 0x20E3
-            | 0x0640
-    )
-}
-
-fn is_control_or_format(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c as u32,
-            0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0xFEFF
-        )
+// Unicode decimal digits occur in consecutive groups of ten. Convert them
+// only for rules that interpret numbers, leaving other scripts untouched.
+fn ascii_decimal(c: char) -> char {
+    use unicode_general_category::{get_general_category, GeneralCategory::DecimalNumber};
+    if c.is_ascii() || get_general_category(c) != DecimalNumber {
+        return c;
+    }
+    let mut first = c as u32;
+    while char::from_u32(first - 1).is_some_and(|prev| get_general_category(prev) == DecimalNumber)
+    {
+        first -= 1;
+    }
+    char::from_digit((c as u32 - first) % 10, 10).unwrap()
 }
 
 pub fn clean_text(text: &str, language: &str) -> String {
@@ -97,12 +88,18 @@ pub fn clean_text(text: &str, language: &str) -> String {
         "en" | "fr" | "es" | "de" | "it" | "pt" | "nl" | "cs" | "pl" | "sv" | "tr" | "id" | "vi"
     );
     let nfc: String = text.nfc().collect();
+    static EMOJI: OnceLock<Regex> = OnceLock::new();
+    let emoji = EMOJI.get_or_init(|| Regex::new(concat!(
+        r"\p{Extended_Pictographic}[\u{fe0e}\u{fe0f}\p{Emoji_Modifier}]*(?:\u{200d}\p{Extended_Pictographic}[\u{fe0e}\u{fe0f}\p{Emoji_Modifier}]*)+|",
+        r"[#*0-9]\u{fe0f}?\u{20e3}|[\p{Extended_Pictographic}\p{Regional_Indicator}\p{Emoji_Modifier}\u{2700}-\u{27bf}\u{fe0e}\u{fe0f}\u{0640}]"
+    )).unwrap());
+    let nfc = emoji.replace_all(&nfc, "");
     let mut step1 = String::with_capacity(nfc.len());
     for ch in nfc.chars() {
-        if is_emoji_scalar(ch) {
-            continue;
-        }
-        if is_control_or_format(ch) {
+        if ch.is_control()
+            || unicode_general_category::get_general_category(ch)
+                == unicode_general_category::GeneralCategory::Format
+        {
             if keep_joiners && matches!(ch, '\u{200C}' | '\u{200D}') {
                 step1.push(ch);
             } else if ch.is_whitespace() {
@@ -138,9 +135,26 @@ fn collapse_ws(s: &str) -> String {
 // ============================================================================
 
 const EN_ONES: &[&str] = &[
-    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
-    "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen",
-    "eighteen", "nineteen",
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
 ];
 const EN_TENS: &[&str] = &[
     "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
@@ -148,6 +162,9 @@ const EN_TENS: &[&str] = &[
 const EN_SCALES: &[&str] = &["", "thousand", "million", "billion", "trillion"];
 
 pub fn en_int_to_words(n: i128, neg_word: &str) -> String {
+    if n == i128::MIN {
+        return n.to_string();
+    }
     if n < 0 {
         return format!("{neg_word} {}", en_int_to_words(-n, neg_word));
     }
@@ -167,7 +184,11 @@ pub fn en_int_to_words(n: i128, neg_word: &str) -> String {
         return if r == 0 {
             format!("{} hundred", EN_ONES[q as usize])
         } else {
-            format!("{} hundred {}", EN_ONES[q as usize], en_int_to_words(r, neg_word))
+            format!(
+                "{} hundred {}",
+                EN_ONES[q as usize],
+                en_int_to_words(r, neg_word)
+            )
         };
     }
     let mut parts = Vec::new();
@@ -247,6 +268,9 @@ pub fn en_decimal_to_words(num_str: &str, neg_word: &str) -> String {
 }
 
 pub fn en_year_to_words(year: i128) -> String {
+    if year < 0 {
+        return en_int_to_words(year, "negative");
+    }
     if year == 2000 {
         return "two thousand".to_string();
     }
@@ -274,12 +298,48 @@ pub fn en_year_to_words(year: i128) -> String {
     }
 }
 
-fn en_digits_to_words(s: &str) -> String {
+pub fn en_digits_to_words(s: &str) -> String {
     s.bytes()
         .filter(u8::is_ascii_digit)
         .map(|b| EN_ONES[(b - b'0') as usize])
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn en_unit_code_digits_to_words(digits: &str) -> String {
+    if digits.len() >= 2 && digits.starts_with('0') {
+        return digits
+            .bytes()
+            .filter(u8::is_ascii_digit)
+            .map(|b| {
+                if b == b'0' {
+                    "oh"
+                } else {
+                    EN_ONES[(b - b'0') as usize]
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
+    let n = digits.parse::<i128>().unwrap_or(0);
+    if digits.len() <= 2 {
+        return en_int_to_words(n, "negative");
+    }
+    let (hi, lo) = (n / 100, n % 100);
+    let hi_words = if digits.len() == 3 {
+        EN_ONES[hi as usize].to_string()
+    } else if lo == 0 && hi % 10 == 0 {
+        return format!("{} thousand", EN_ONES[(hi / 10) as usize]);
+    } else {
+        en_int_to_words(hi, "negative")
+    };
+    if lo == 0 {
+        format!("{hi_words} hundred")
+    } else if lo < 10 {
+        format!("{hi_words} oh {}", EN_ONES[lo as usize])
+    } else {
+        format!("{hi_words} {}", en_int_to_words(lo, "negative"))
+    }
 }
 
 // ============================================================================
@@ -299,11 +359,17 @@ struct EnTables {
     re_hour_ampm: Regex,
     re_currency: Regex,
     re_percent: Regex,
+    re_day_range: Regex,
+    re_month_range: Regex,
+    re_month_abbrev: Regex,
+    re_day_abbrev: Regex,
+    re_month_day_ord: Regex,
     re_ordinal: Regex,
     re_decade: Regex,
     re_num_unit: Regex,
     re_unit_compound: Regex,
     re_alnum: Regex,
+    re_unit_code_ctx: Regex,
     re_fraction: Regex,
     re_number: Regex,
     re_dotted_init: Regex,
@@ -485,6 +551,17 @@ fn en_tables() -> &'static EnTables {
                 r"(?i)([+-])?([$€£¥])\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(?:\s*(million|billion|trillion|thousand))?\b"
             ).unwrap(),
             re_percent: Regex::new(r"([+-]?\d{1,3}(?:,\d{3})+|[+-]?\d+)(?:\.(\d+))?\s*%").unwrap(),
+            re_day_range: Regex::new(
+                r"\b(Mon|Tues?|Wed|Thurs?|Thu|Fri|Sat|Sun)\.?\s*[-–—]\s*(Mon|Tues?|Wed|Thurs?|Thu|Fri|Sat|Sun)(\.?)"
+            ).unwrap(),
+            re_month_range: Regex::new(
+                r"\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\.?\s*[-–—]\s*(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)(\.?)"
+            ).unwrap(),
+            re_month_abbrev: Regex::new(r"\b(Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)(\.?)").unwrap(),
+            re_day_abbrev: Regex::new(r"\b(Mon|Tues?|Wed|Thurs?|Thu|Fri|Sat|Sun)(\.?)").unwrap(),
+            re_month_day_ord: Regex::new(
+                r"\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+([1-9]|[12]\d|3[01])\b"
+            ).unwrap(),
             re_ordinal: Regex::new(r"(?i)\b(\d+)(st|nd|rd|th)\b").unwrap(),
             re_decade: Regex::new(r"\b(1[5-9]\d0|20[0-2]0)s\b").unwrap(),
             re_num_unit: Regex::new(
@@ -492,6 +569,9 @@ fn en_tables() -> &'static EnTables {
             ).unwrap(),
             re_unit_compound: Regex::new(r"(?i)\b(km/h|kph|mph|m/s|ft/s|mi/h|g/cm3|kg/m3)\b").unwrap(),
             re_alnum: Regex::new(r"\b(Q[1-4]|F1|MP3|MP4|CO2|H2O|B2B|B2C|3D|4K|5G|4G|3G|2D|8K|FP16|FP32|BF16|INT8)\b").unwrap(),
+            re_unit_code_ctx: Regex::new(
+                r"\b((?i:Suites?|Ste\.?|Apt\.?|Apartments?|Rooms?|Rm\.?|Units?|Gates?|Buildings?|Bldg\.?|Floors?|Fl\.?|Terminals?|Concourses?|Sections?|Sec\.?|Lots?|Box(?:es)?|Numbers?|Flights?|Rows?|Seats?|Aisles?|Bays?|Docks?|Piers?|Tracks?|Platforms?|Cabins?|Wards?|Halls?|Wings?|Blocks?|Towers?|Levels?|Lockers?|Desks?|Exits?|Routes?|Spaces?|Stalls?|Zones?|Doors?))\s+(?:(\d{1,4})([A-Z])|([A-Z])(\d{1,4}))"
+            ).unwrap(),
             re_fraction: Regex::new(r"\b([1-9])/(2|3|4|5|6|8|10)\b").unwrap(),
             re_number: Regex::new(r"([+-]?\d{1,3}(?:,\d{3})+|[+-]?\d+)(?:\.(\d+))?").unwrap(),
             re_dotted_init: Regex::new(r"\b(?:[A-Z]\.){2,5}").unwrap(),
@@ -511,6 +591,351 @@ fn spell_out(w: &str) -> String {
         s.push(c);
     }
     s
+}
+
+fn expand_en_month(abbr: &str) -> &'static str {
+    match abbr {
+        "Jan" => "January",
+        "Feb" => "February",
+        "Mar" => "March",
+        "Apr" => "April",
+        "May" => "May",
+        "Jun" => "June",
+        "Jul" => "July",
+        "Aug" => "August",
+        "Sep" | "Sept" => "September",
+        "Oct" => "October",
+        "Nov" => "November",
+        "Dec" => "December",
+        _ => "",
+    }
+}
+
+fn expand_en_day(abbr: &str) -> &'static str {
+    match abbr {
+        "Mon" => "Monday",
+        "Tue" | "Tues" => "Tuesday",
+        "Wed" => "Wednesday",
+        "Thu" | "Thur" | "Thurs" => "Thursday",
+        "Fri" => "Friday",
+        "Sat" => "Saturday",
+        "Sun" => "Sunday",
+        _ => "",
+    }
+}
+
+fn en_full_month_prefix(s: &str) -> bool {
+    const MONTHS: &[&str] = &[
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    MONTHS.iter().any(|m| {
+        s.strip_prefix(m)
+            .is_some_and(|rest| !rest.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()))
+    })
+}
+
+fn followed_by_day_or_year(rest: &str) -> bool {
+    let trimmed = rest.trim_start();
+    if rest.len() == trimmed.len() {
+        return false;
+    }
+    let digits_len = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits_len == 0 {
+        return false;
+    }
+    let num_str = &trimmed[..digits_len];
+    let after = &trimmed[digits_len..];
+    if after.starts_with('.')
+        && after
+            .as_bytes()
+            .get(1)
+            .is_some_and(|b| b.is_ascii_digit())
+    {
+        return false;
+    }
+    if after.starts_with(['%', ':', '/']) {
+        return false;
+    }
+    if digits_len <= 2 {
+        let valid_ord = after.is_empty()
+            || !after.as_bytes()[0].is_ascii_alphanumeric()
+            || ["st", "nd", "rd", "th"].iter().any(|suf| {
+                after.len() >= 2
+                    && after[..2].eq_ignore_ascii_case(suf)
+                    && !after
+                        .as_bytes()
+                        .get(2)
+                        .is_some_and(|b| b.is_ascii_alphanumeric())
+            });
+        return valid_ord && num_str.parse::<u32>().is_ok_and(|d| (1..=31).contains(&d));
+    }
+    if digits_len == 4 {
+        let boundary = after.is_empty() || !after.as_bytes()[0].is_ascii_alphanumeric();
+        return boundary && num_str.parse::<u32>().is_ok_and(|y| (1500..=2099).contains(&y));
+    }
+    false
+}
+
+fn preceded_by_day_num(prefix: &str) -> bool {
+    let mut s = prefix.trim_end();
+    if s.len() == prefix.len() {
+        return false;
+    }
+    if let Some(before_of) = s.strip_suffix("of").or_else(|| s.strip_suffix("OF")) {
+        if before_of
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_whitespace())
+        {
+            s = before_of.trim_end();
+        }
+    }
+    for suf in ["st", "nd", "rd", "th", "ST", "ND", "RD", "TH"] {
+        if let Some(stem) = s.strip_suffix(suf) {
+            if stem.as_bytes().last().is_some_and(|b| b.is_ascii_digit()) {
+                s = stem;
+                break;
+            }
+        }
+    }
+    let bytes = s.as_bytes();
+    let mut i = bytes.len();
+    while i > 0 && bytes[i - 1].is_ascii_digit() {
+        i -= 1;
+    }
+    let digits = &s[i..];
+    if digits.is_empty() || digits.len() > 2 {
+        return false;
+    }
+    if i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'/' || bytes[i - 1] == b'.') {
+        return false;
+    }
+    digits.parse::<u32>().is_ok_and(|d| (1..=31).contains(&d))
+}
+
+fn preceded_by_word_in(prefix: &str, words: &[&str]) -> bool {
+    let trimmed = prefix.trim_end();
+    if trimmed.len() == prefix.len() {
+        return false;
+    }
+    let bytes = trimmed.as_bytes();
+    let mut i = bytes.len();
+    while i > 0 && bytes[i - 1].is_ascii_alphabetic() {
+        i -= 1;
+    }
+    if i > 0 && bytes[i - 1].is_ascii_alphanumeric() {
+        return false;
+    }
+    let w = &trimmed[i..];
+    words.iter().any(|cand| w.eq_ignore_ascii_case(cand))
+}
+
+fn keep_sentence_period(has_dot: bool, rest: &str) -> bool {
+    if !has_dot {
+        return false;
+    }
+    let trimmed = rest.trim_start();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if rest.len() > trimmed.len() {
+        if let Some(ch) = trimmed.chars().next() {
+            if ch.is_ascii_uppercase() && !en_full_month_prefix(trimmed) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn followed_by_at_time(rest: &str) -> bool {
+    let trimmed = rest.trim_start();
+    if trimmed.len() == rest.len() {
+        return false;
+    }
+    let Some(after_at) = trimmed.strip_prefix("at").or_else(|| trimmed.strip_prefix("At")) else {
+        return false;
+    };
+    let after_sp = after_at.trim_start();
+    if after_sp.len() == after_at.len() {
+        return false;
+    }
+    if after_sp.as_bytes().first().is_some_and(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    const TIME_WORDS: &[&str] = &[
+        "noon", "midnight", "one", "two", "three", "four", "five", "six", "seven", "eight",
+        "nine", "ten", "eleven", "twelve",
+    ];
+    let w_len = after_sp.bytes().take_while(|b| b.is_ascii_alphabetic()).count();
+    let w = &after_sp[..w_len];
+    TIME_WORDS.iter().any(|tw| w.eq_ignore_ascii_case(tw))
+}
+
+fn expand_en_calendar_abbrevs(input: &str, t: &EnTables) -> String {
+    // Pass A: Day & month ranges (Mon-Fri, Jan–Mar, Oct. - Dec.)
+    let s = replace_bounded(
+        &t.re_day_range,
+        input,
+        |src, start, end| {
+            !prev_char(src, start).map_or(false, is_ascii_alnum_or_slash)
+                && !next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric())
+        },
+        |c| {
+            let has_dot = !c[3].is_empty();
+            let rest = &input[c.get(0).unwrap().end()..];
+            let dot = if keep_sentence_period(has_dot, rest) { "." } else { "" };
+            format!("{} through {}{dot}", expand_en_day(&c[1]), expand_en_day(&c[2]))
+        },
+    );
+    let s = replace_bounded(
+        &t.re_month_range,
+        &s,
+        |src, start, end| {
+            !prev_char(src, start).map_or(false, is_ascii_alnum_or_slash)
+                && !next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric())
+        },
+        |c| {
+            let has_dot = !c[3].is_empty();
+            let rest = &s[c.get(0).unwrap().end()..];
+            let dot = if keep_sentence_period(has_dot, rest) { "." } else { "" };
+            format!(
+                "{} through {}{dot}",
+                expand_en_month(&c[1]),
+                expand_en_month(&c[2])
+            )
+        },
+    );
+
+    // Pass B: Context-gated month abbreviations (Oct 14, Oct. 14, 15 Oct 2026, in Oct.)
+    const MONTH_PREPS: &[&str] = &[
+        "in", "by", "on", "of", "from", "since", "until", "before", "after", "during", "through",
+        "for",
+    ];
+    let s = replace_bounded(
+        &t.re_month_abbrev,
+        &s,
+        |src, start, end| {
+            if prev_char(src, start).map_or(false, is_ascii_alnum_or_slash)
+                || next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric())
+            {
+                return false;
+            }
+            let matched = &src[start..end];
+            let has_dot = matched.ends_with('.');
+            let abbr = matched.trim_end_matches('.');
+            let prefix = &src[..start];
+            let rest = &src[end..];
+            if followed_by_day_or_year(rest) || preceded_by_day_num(prefix) {
+                return true;
+            }
+            if has_dot {
+                if matches!(abbr, "Jan" | "Jun" | "Mar") {
+                    return preceded_by_word_in(prefix, MONTH_PREPS);
+                }
+                return true;
+            }
+            false
+        },
+        |c| {
+            let full = expand_en_month(&c[1]);
+            let has_dot = !c[2].is_empty();
+            let rest = &s[c.get(0).unwrap().end()..];
+            if keep_sentence_period(has_dot, rest) {
+                format!("{full}.")
+            } else {
+                full.to_string()
+            }
+        },
+    );
+
+    // Pass C: Context-gated day abbreviations (Mon, October 14; Mon at 3pm; on Fri; Tue.)
+    const DAY_PREPS: &[&str] = &[
+        "on", "every", "next", "last", "this", "by", "until", "before", "after",
+    ];
+    let s = replace_bounded(
+        &t.re_day_abbrev,
+        &s,
+        |src, start, end| {
+            if prev_char(src, start).map_or(false, is_ascii_alnum_or_slash)
+                || next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric())
+            {
+                return false;
+            }
+            let matched = &src[start..end];
+            let has_dot = matched.ends_with('.');
+            let abbr = matched.trim_end_matches('.');
+            let prefix = &src[..start];
+            let rest = &src[end..];
+            let after_comma = rest.strip_prefix(',').unwrap_or(rest);
+            let after_sep = after_comma.trim_start();
+            let has_sep = after_sep.len() < after_comma.len();
+            if has_sep && en_full_month_prefix(after_sep) {
+                return true;
+            }
+            if rest.starts_with(',') && followed_by_day_or_year(after_comma) {
+                return true;
+            }
+            if followed_by_at_time(rest) {
+                return true;
+            }
+            if has_dot && matches!(abbr, "Mon" | "Tue" | "Tues" | "Thu" | "Thur" | "Thurs" | "Fri")
+            {
+                return true;
+            }
+            preceded_by_word_in(prefix, DAY_PREPS)
+        },
+        |c| {
+            let full = expand_en_day(&c[1]);
+            let has_dot = !c[2].is_empty();
+            let rest = &s[c.get(0).unwrap().end()..];
+            if keep_sentence_period(has_dot, rest) {
+                format!("{full}.")
+            } else {
+                full.to_string()
+            }
+        },
+    );
+
+    // Pass D: <Month> <1..=31> -> <Month> <ordinal> (October 14, 2026 -> October fourteenth, 2026)
+    replace_bounded(
+        &t.re_month_day_ord,
+        &s,
+        |src, _, end| {
+            let rest = &src[end..];
+            if rest
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '%' | ':' | '/' | '°'))
+            {
+                return false;
+            }
+            if rest.starts_with('.')
+                && rest
+                    .as_bytes()
+                    .get(1)
+                    .is_some_and(|b| b.is_ascii_digit())
+            {
+                return false;
+            }
+            true
+        },
+        |c| {
+            let day: i128 = c[2].parse().unwrap_or(1);
+            format!("{} {}", &c[1], en_ordinal_to_words(day))
+        },
+    )
 }
 
 pub fn normalize_en<F>(text: &str, is_known_word: F, variety: Option<&str>) -> String
@@ -548,14 +973,22 @@ where
             let ampm = c.get(3).map(|m| m.as_str());
             let hw = en_int_to_words(hh, "negative");
             let mut out = if mm == 0 {
-                if ampm.is_none() { format!("{hw} o'clock") } else { hw }
+                if ampm.is_none() {
+                    format!("{hw} o'clock")
+                } else {
+                    hw
+                }
             } else if mm < 10 {
                 format!("{hw} oh {}", EN_ONES[mm as usize])
             } else {
                 format!("{hw} {}", en_int_to_words(mm, "negative"))
             };
             if let Some(ap) = ampm {
-                let suf = if ap.to_ascii_lowercase().starts_with('a') { "A M" } else { "P M" };
+                let suf = if ap.to_ascii_lowercase().starts_with('a') {
+                    "A M"
+                } else {
+                    "P M"
+                };
                 out.push(' ');
                 out.push_str(suf);
             }
@@ -568,7 +1001,11 @@ where
         |src, _, end| !next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric()),
         |c| {
             let hh: i128 = c[1].parse().unwrap_or(0);
-            let suf = if c[2].to_ascii_lowercase().starts_with('a') { "A M" } else { "P M" };
+            let suf = if c[2].to_ascii_lowercase().starts_with('a') {
+                "A M"
+            } else {
+                "P M"
+            };
             format!("{} {suf}", en_int_to_words(hh, "negative"))
         },
     );
@@ -648,6 +1085,9 @@ where
         },
     );
 
+    // 4.5. Contextual month/day abbreviations and date day ordinals
+    let s = expand_en_calendar_abbrevs(&s, t);
+
     // 5. Ordinals
     let s = t
         .re_ordinal
@@ -691,7 +1131,11 @@ where
             let &(sing, plur) = t.units_sp.get(unit).unwrap();
             let val_f: f64 = num_s.replace(',', "").parse().unwrap_or(0.0);
             let words = en_decimal_to_words(num_s, neg_word);
-            let label = if (val_f.abs() - 1.0).abs() < 1e-9 { sing } else { plur };
+            let label = if (val_f.abs() - 1.0).abs() < 1e-9 {
+                sing
+            } else {
+                plur
+            };
             format!("{words} {label}")
         },
     );
@@ -720,7 +1164,10 @@ where
                     let rest = &src[end..];
                     let trimmed = rest.trim_start();
                     rest.len() > trimmed.len()
-                        && trimmed.chars().next().map_or(false, |c| c.is_ascii_uppercase())
+                        && trimmed
+                            .chars()
+                            .next()
+                            .map_or(false, |c| c.is_ascii_uppercase())
                 }
                 TitleCond::StreetSuffix => {
                     prev_char(src, start).map_or(false, |c| c.is_ascii_alphanumeric())
@@ -764,6 +1211,31 @@ where
             t.alnum_map.get(&c[1]).copied().unwrap_or(&c[1]).to_string()
         })
         .into_owned();
+    let s = replace_bounded(
+        &t.re_unit_code_ctx,
+        &s,
+        |src, start, end| {
+            !prev_char(src, start).map_or(false, is_ascii_alnum_or_slash)
+                && !next_char(src, end).map_or(false, is_ascii_alnum_or_slash)
+        },
+        |c| {
+            let label = &c[1];
+            if let (Some(digits), Some(letter)) = (c.get(2), c.get(3)) {
+                format!(
+                    "{label} {} {}",
+                    en_unit_code_digits_to_words(digits.as_str()),
+                    letter.as_str()
+                )
+            } else {
+                let letter = c.get(4).unwrap().as_str();
+                let digits = c.get(5).unwrap().as_str();
+                format!(
+                    "{label} {letter} {}",
+                    en_unit_code_digits_to_words(digits)
+                )
+            }
+        },
+    );
     let s = t
         .re_allcaps
         .replace_all(&s, |c: &Captures| {
@@ -783,7 +1255,10 @@ where
             if is_known_word(w) || is_known_word(&w.to_ascii_lowercase()) {
                 return w.to_string();
             }
-            if !w.chars().any(|ch| matches!(ch, 'A' | 'E' | 'I' | 'O' | 'U' | 'Y')) {
+            if !w
+                .chars()
+                .any(|ch| matches!(ch, 'A' | 'E' | 'I' | 'O' | 'U' | 'Y'))
+            {
                 return spell_out(w);
             }
             w.to_string()
@@ -834,10 +1309,7 @@ where
             if let Some(fp) = c.get(2) {
                 return en_decimal_to_words(&format!("{int_part}.{}", fp.as_str()), neg_word);
             }
-            if !int_part.contains(',')
-                && !int_part.starts_with(['-', '+'])
-                && int_part.len() == 4
-            {
+            if !int_part.contains(',') && !int_part.starts_with(['-', '+']) && int_part.len() == 4 {
                 if let Ok(yr) = int_part.parse::<i128>() {
                     if (1500..=2099).contains(&yr) {
                         return en_year_to_words(yr);
@@ -867,13 +1339,23 @@ where
 // ============================================================================
 
 const FR_UNITS: &[&str] = &[
-    "zéro", "un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf",
-    "dix", "onze", "douze", "treize", "quatorze", "quinze", "seize",
-    "dix-sept", "dix-huit", "dix-neuf",
+    "zéro", "un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf", "dix", "onze",
+    "douze", "treize", "quatorze", "quinze", "seize", "dix-sept", "dix-huit", "dix-neuf",
 ];
-const FR_TENS: &[&str] = &["", "dix", "vingt", "trente", "quarante", "cinquante", "soixante"];
+const FR_TENS: &[&str] = &[
+    "",
+    "dix",
+    "vingt",
+    "trente",
+    "quarante",
+    "cinquante",
+    "soixante",
+];
 
 pub fn fr_int_to_words(n: i128) -> String {
+    if n == i128::MIN {
+        return n.to_string();
+    }
     if n < 0 {
         return format!("moins {}", fr_int_to_words(-n));
     }
@@ -913,7 +1395,11 @@ pub fn fr_int_to_words(n: i128) -> String {
         } else {
             format!("{} cent", FR_UNITS[q as usize])
         };
-        return if r == 0 { head } else { format!("{head} {}", fr_int_to_words(r)) };
+        return if r == 0 {
+            head
+        } else {
+            format!("{head} {}", fr_int_to_words(r))
+        };
     }
     if n < 1_000_000 {
         let (q, r) = (n / 1000, n % 1000);
@@ -922,7 +1408,11 @@ pub fn fr_int_to_words(n: i128) -> String {
         } else {
             format!("{} mille", fr_int_to_words(q))
         };
-        return if r == 0 { head } else { format!("{head} {}", fr_int_to_words(r)) };
+        return if r == 0 {
+            head
+        } else {
+            format!("{head} {}", fr_int_to_words(r))
+        };
     }
     if n < 1_000_000_000 {
         let (q, r) = (n / 1_000_000, n % 1_000_000);
@@ -931,7 +1421,11 @@ pub fn fr_int_to_words(n: i128) -> String {
         } else {
             format!("{} millions", fr_int_to_words(q))
         };
-        return if r == 0 { head } else { format!("{head} {}", fr_int_to_words(r)) };
+        return if r == 0 {
+            head
+        } else {
+            format!("{head} {}", fr_int_to_words(r))
+        };
     }
     let (q, r) = (n / 1_000_000_000, n % 1_000_000_000);
     let head = if q == 1 {
@@ -939,10 +1433,14 @@ pub fn fr_int_to_words(n: i128) -> String {
     } else {
         format!("{} milliards", fr_int_to_words(q))
     };
-    if r == 0 { head } else { format!("{head} {}", fr_int_to_words(r)) }
+    if r == 0 {
+        head
+    } else {
+        format!("{head} {}", fr_int_to_words(r))
+    }
 }
 
-fn fr_ordinal_to_words(n: i128, suffix: &str) -> String {
+pub fn fr_ordinal_to_words(n: i128, suffix: &str) -> String {
     let suf = suffix.to_lowercase();
     if n == 1 {
         return if matches!(suf.as_str(), "re" | "ère" | "ere") {
@@ -969,10 +1467,16 @@ fn fr_strip_spaces(s: &str) -> String {
         .collect()
 }
 
-fn fr_decimal_to_words(num_s: &str) -> String {
+pub fn fr_decimal_to_words(num_s: &str) -> String {
     let neg = num_s.starts_with('-');
     let s = fr_strip_spaces(num_s.trim_start_matches(['+', '-']));
-    let sep = if s.contains(',') { Some(',') } else if s.contains('.') { Some('.') } else { None };
+    let sep = if s.contains(',') {
+        Some(',')
+    } else if s.contains('.') {
+        Some('.')
+    } else {
+        None
+    };
     let val = if let Some(sep_c) = sep {
         let (ip, fp) = s.split_once(sep_c).unwrap();
         let head = if ip.is_empty() {
@@ -993,17 +1497,31 @@ fn fr_decimal_to_words(num_s: &str) -> String {
     } else {
         fr_int_to_words(s.parse::<i128>().unwrap_or(0))
     };
-    if neg { format!("moins {val}") } else { val }
+    if neg {
+        format!("moins {val}")
+    } else {
+        val
+    }
 }
 
 fn fr_currency_to_words(num_s: &str, sing: &str, plur: &str, sub_s: &str, sub_p: &str) -> String {
     let neg = num_s.starts_with('-');
     let prefix = if neg { "moins " } else { "" };
     let s = fr_strip_spaces(num_s.trim_start_matches(['+', '-']));
-    let sep = if s.contains(',') { Some(',') } else if s.contains('.') { Some('.') } else { None };
+    let sep = if s.contains(',') {
+        Some(',')
+    } else if s.contains('.') {
+        Some('.')
+    } else {
+        None
+    };
     if let Some(sep_c) = sep {
         let (ip, fp) = s.split_once(sep_c).unwrap();
-        let n_int: i128 = if ip.is_empty() { 0 } else { ip.parse().unwrap_or(0) };
+        let n_int: i128 = if ip.is_empty() {
+            0
+        } else {
+            ip.parse().unwrap_or(0)
+        };
         if fp.len() == 2 {
             let cents: i128 = fp.parse().unwrap_or(0);
             let unit = if n_int == 1 { sing } else { plur };
@@ -1104,7 +1622,11 @@ pub fn normalize_fr(text: &str) -> String {
                 None => head,
                 Some(m) => {
                     let mm: i128 = m.as_str().parse().unwrap_or(0);
-                    if mm == 0 { head } else { format!("{head} {}", fr_int_to_words(mm)) }
+                    if mm == 0 {
+                        head
+                    } else {
+                        format!("{head} {}", fr_int_to_words(mm))
+                    }
                 }
             }
         },
@@ -1199,12 +1721,19 @@ pub fn normalize_fr(text: &str) -> String {
         &t.re_num,
         &s,
         |src, start, end| {
-            !prev_char(src, start).map_or(false, is_fr_alnum_or_slash)
-                && !next_char(src, end).map_or(false, is_fr_alnum_or_slash)
+            !prev_char(src, start).is_some_and(is_fr_alnum_or_slash)
+                && (!next_char(src, end).is_some_and(is_fr_alnum_or_slash)
+                    || src[start..end].contains(['.', ',']))
         },
         |c| {
             let ip = &c[1];
             if let Some(fp) = c.get(2) {
+                // The original optional decimal group backtracks before an
+                // attached unit. Keep the fractional suffix literal in that case.
+                if next_char(&s, fp.end()).is_some_and(is_fr_alnum_or_slash) {
+                    let number = fr_int_to_words(fr_strip_spaces(ip).parse().unwrap_or(0));
+                    return format!("{number}{}", &c[0][ip.len()..]);
+                }
                 return fr_decimal_to_words(&format!("{ip},{}", fp.as_str()));
             }
             let clean = fr_strip_spaces(ip);
@@ -1230,6 +1759,9 @@ pub fn normalize_fr(text: &str) -> String {
 const ZH_DIGITS: [char; 10] = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
 
 pub fn zh_int_to_words(n: i128) -> String {
+    if n == i128::MIN {
+        return n.to_string();
+    }
     if n < 0 {
         return format!("负{}", zh_int_to_words(-n));
     }
@@ -1260,7 +1792,11 @@ pub fn zh_int_to_words(n: i128) -> String {
             return format!("{}百零{}", ZH_DIGITS[q as usize], ZH_DIGITS[r as usize]);
         }
         if r < 20 {
-            let tail = if r > 10 { ZH_DIGITS[(r - 10) as usize].to_string() } else { String::new() };
+            let tail = if r > 10 {
+                ZH_DIGITS[(r - 10) as usize].to_string()
+            } else {
+                String::new()
+            };
             return format!("{}百一十{tail}", ZH_DIGITS[q as usize]);
         }
         return format!("{}百{}", ZH_DIGITS[q as usize], zh_int_to_words(r));
@@ -1310,7 +1846,11 @@ fn zh_decimal(s: &str) -> String {
     } else {
         zh_int_to_words(body.parse().unwrap_or(0))
     };
-    if neg { format!("负{out}") } else { out }
+    if neg {
+        format!("负{out}")
+    } else {
+        out
+    }
 }
 
 pub fn normalize_zh(text: &str) -> String {
@@ -1344,14 +1884,14 @@ pub fn normalize_zh(text: &str) -> String {
         re_num,
         &s,
         |src, start, end| {
-            let bad_prev_char = prev_char(src, start)
-                .map_or(false, |c| c.is_ascii_alphanumeric() || c == '.');
+            let bad_prev_char =
+                prev_char(src, start).map_or(false, |c| c.is_ascii_alphanumeric() || c == '.');
             let bad_prev_latin_sp = {
                 let mut chs = src[..start].chars().rev();
                 matches!((chs.next(), chs.next()), (Some(sp), Some(lat)) if sp.is_whitespace() && lat.is_ascii_alphabetic())
             };
-            let bad_next_char = next_char(src, end)
-                .map_or(false, |c| c.is_ascii_alphanumeric() || c == '.');
+            let bad_next_char =
+                next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric() || c == '.');
             let bad_next_sp_latin = {
                 let mut chs = src[end..].chars();
                 matches!((chs.next(), chs.next()), (Some(sp), Some(lat)) if sp.is_whitespace() && lat.is_ascii_alphabetic())
@@ -1361,7 +1901,8 @@ pub fn normalize_zh(text: &str) -> String {
         |c| {
             let raw = &c[1];
             let body = raw.trim_start_matches('-');
-            if !raw.contains('.') && ((body.starts_with('0') && body.len() >= 2) || body.len() > 9) {
+            if !raw.contains('.') && ((body.starts_with('0') && body.len() >= 2) || body.len() > 9)
+            {
                 let pref = if raw.starts_with('-') { "负" } else { "" };
                 format!("{pref}{}", digits_str(body))
             } else {
@@ -1466,6 +2007,9 @@ where
         s = stash(pat, &s, &mut saved);
     }
 
+    if matches!(language, "en" | "fr" | "zh") && !s.is_ascii() {
+        s = s.chars().map(ascii_decimal).collect();
+    }
     s = match language {
         "en" => normalize_en(&s, en_is_known, variety),
         "fr" => normalize_fr(&s),
@@ -1478,4 +2022,134 @@ where
         s = s.replace(&tag, &orig);
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn norm_en(s: &str) -> String {
+        normalize_text(s, "en", |_| false, Some("en-US"), true)
+    }
+
+    #[test]
+    fn unit_code_normalization_and_preservations() {
+        // Exact en_47 regression case
+        assert_eq!(
+            norm_en("Dr. Chen scheduled the follow-up at 3:45 PM on Oct. 14, 2026 in Suite 402B."),
+            "Doctor Chen scheduled the follow-up at three forty-five P M on October fourteenth, twenty twenty-six in Suite four oh two B."
+        );
+
+        // Diverse unit/room/suite/gate/flight codes
+        assert_eq!(norm_en("Apt 12A"), "Apt twelve A");
+        assert_eq!(norm_en("Apt. 4B"), "Apt. four B");
+        assert_eq!(norm_en("Apartment 3C"), "Apartment three C");
+        assert_eq!(norm_en("Room 101A"), "Room one oh one A");
+        assert_eq!(norm_en("Room 400B"), "Room four hundred B");
+        assert_eq!(norm_en("Room 412B"), "Room four twelve B");
+        assert_eq!(norm_en("Room 05A"), "Room oh five A");
+        assert_eq!(norm_en("Unit 7B"), "Unit seven B");
+        assert_eq!(norm_en("Gate 14B"), "Gate fourteen B");
+        assert_eq!(norm_en("Gate B14"), "Gate B fourteen");
+        assert_eq!(norm_en("Building 4A"), "Building four A");
+        assert_eq!(norm_en("Bldg. 2C"), "Bldg. two C");
+        assert_eq!(norm_en("Floor 5B"), "Floor five B");
+        assert_eq!(norm_en("Terminal 2E"), "Terminal two E");
+        assert_eq!(norm_en("Section 108C"), "Section one oh eight C");
+        assert_eq!(norm_en("Lot 42A"), "Lot forty-two A");
+        assert_eq!(norm_en("Box 19B"), "Box nineteen B");
+        assert_eq!(norm_en("No. 402B"), "Number four oh two B");
+        assert_eq!(norm_en("Flight 1204B"), "Flight twelve oh four B");
+        assert_eq!(norm_en("Flight 1200A"), "Flight twelve hundred A");
+        assert_eq!(norm_en("Flight 2000A"), "Flight two thousand A");
+        assert_eq!(norm_en("Suite 32B"), "Suite thirty-two B");
+
+        // Strictly preserved tech/media/format tokens
+        assert_eq!(norm_en("3D 4K 8K 5G 4G MP3"), "three D four K eight K five G four G M P three");
+        assert_eq!(norm_en("1080p 720p H264"), "1080p 720p H264");
+
+        // Strictly preserved ordinals
+        assert_eq!(norm_en("1st 2nd 3rd 4th 21st"), "first second third fourth twenty-first");
+
+        // Strictly preserved units, measurements, times, decades, parameter counts
+        assert_eq!(
+            norm_en("100ms 24kHz 3.5kg 50mg 10km 2GB 16MB 48GB"),
+            "one hundred milliseconds twenty-four kilohertz three point five kilograms fifty milligrams ten kilometers two gigabytes sixteen megabytes forty-eight gigabytes"
+        );
+        assert_eq!(norm_en("a 32B parameter model"), "a 32B parameter model");
+        assert_eq!(norm_en("32B"), "32B");
+        assert_eq!(norm_en("10am and 3pm in the 2020s"), "ten A M and three P M in the twenty twenties");
+
+        // Strictly preserved currency/quarters/percentages
+        assert_eq!(
+            norm_en("Q3 revenue was $1,482.50, up 37.5%."),
+            "Q three revenue was one thousand four hundred eighty-two dollars and fifty cents, up thirty-seven point five percent."
+        );
+
+        // Multi-letter suffixes are not split
+        assert_eq!(norm_en("Suite 402BC"), "Suite 402BC");
+    }
+
+    #[test]
+    fn calendar_abbreviation_and_date_normalization() {
+        // Months + day ordinals + years
+        assert_eq!(
+            norm_en("Meeting on Mon, Oct. 15, 2026 at 3:30 PM."),
+            "Meeting on Monday, October fifteenth, twenty twenty-six at three thirty P M"
+        );
+        assert_eq!(
+            norm_en("Meeting on Mon Oct 15 at 3pm."),
+            "Meeting on Monday October fifteenth at three P M"
+        );
+        assert_eq!(
+            norm_en("Born Jan 3rd, 1998 and graduated Dec 2026."),
+            "Born January third, nineteen ninety-eight and graduated December twenty twenty-six."
+        );
+        assert_eq!(
+            norm_en("Submitted on 15 Oct 2026 and 3rd Jan."),
+            "Submitted on fifteen October twenty twenty-six and third January."
+        );
+        assert_eq!(
+            norm_en("See you in Oct. We will review in Jan."),
+            "See you in October. We will review in January."
+        );
+        assert_eq!(
+            norm_en("Q4 runs Oct–Dec; Q1 runs Jan-Mar."),
+            "Q four runs October through December; Q one runs January through March."
+        );
+
+        // Day ranges, prepositional days, and day + time
+        assert_eq!(
+            norm_en("Open Mon-Fri, 9am to 5pm; closed Sat–Sun."),
+            "Open Monday through Friday, nine A M to five P M; closed Saturday through Sunday."
+        );
+        assert_eq!(
+            norm_en("Due by Fri at 5pm; let's meet on Wed or next Sun."),
+            "Due by Friday at five P M; let's meet on Wednesday or next Sunday."
+        );
+        assert_eq!(
+            norm_en("Tues. at noon works, or Thurs. morning."),
+            "Tuesday at noon works, or Thursday morning."
+        );
+
+        // Full month + bare day ordinal, while keeping 4-digit years cardinal
+        assert_eq!(
+            norm_en("October 1, 2026 and May 2026."),
+            "October first, twenty twenty-six and May twenty twenty-six."
+        );
+
+        // False-positive guards (MUST NOT expand!)
+        assert_eq!(
+            norm_en("The Sun rose while Jan Smith and Jun Takahashi sat quietly."),
+            "The Sun rose while Jan Smith and Jun Takahashi sat quietly."
+        );
+        assert_eq!(
+            norm_en("Rate is 5.9% APR and do not mar the finish."),
+            "Rate is five point nine percent APR and do not mar the finish."
+        );
+        assert_eq!(
+            norm_en("He met Jan. They will wed in the sun."),
+            "He met Jan. They will wed in the sun."
+        );
+    }
 }

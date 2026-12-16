@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-pokka_rs = pytest.importorskip("pokka_rs")
+from pokka import _native as pokka_rs
 
 BUNDLE_DIR = Path("outputs/pokka-mini-v5-12l-mlx-q4")
 WEB_BUNDLE_DIR = Path("outputs/pokka-mini-v5-12l-web")
@@ -16,7 +16,11 @@ def test_pokka_rs_frontend_exact_parity_with_python():
     from pokka.frontend import PokkaV5Frontend
     from pokka.frontend.normalizer import normalize_text
 
-    py_fe = PokkaV5Frontend()
+    py_fe = PokkaV5Frontend(
+        tokenizer_path=BUNDLE_DIR / "tokenizer-v5.json",
+        assets_dir=BUNDLE_DIR / "assets",
+        verify_pin=False,
+    )
     eng = pokka_rs.PokkaEngine(str(BUNDLE_DIR), q8_flow=True, load_frontend=True)
     en_us_lex, _ = py_fe._get_en_dict("en-US")
     en_gb_lex, _ = py_fe._get_en_dict("en-GB")
@@ -37,6 +41,7 @@ def test_pokka_rs_frontend_exact_parity_with_python():
         ("en", "en-US", "The U.S.A. and F.B.I. use NASA, NATO, AI, API, CPU/GPU, 4K, 5G, MP3, CO2, H2O, FP16, BF16, INT8, Q3, 3D."),
         ("en", "en-US", "STOP RIGHT NOW AND LISTEN TO THE US NEWS ABOUT NASA."),
         ("en", "en-US", "Add 1/2 cup and 3/4 teaspoon from 1776, 1805, 1900, 1999, 2000, 2008, 2026."),
+        ("en", "en-US", "Dr. Chen scheduled the follow-up at 3:45 PM on Oct. 14, 2026 in Suite 402B."),
         ("en", "en-US", "Ranges like 10-15 and +42 or 1234567890123456."),
         ("fr", None, "Aujourd'hui, l'assistant parle français avec une voix naturelle."),
         ("fr", None, "Rendez-vous à 14h30 ou 1h05 ou 0h, salle n° 12."),
@@ -57,10 +62,9 @@ def test_pokka_rs_frontend_exact_parity_with_python():
         py_norm = normalize_text(text, lang, en_known_words=lex, variety=variety)
         rs_norm = eng.normalize(text, lang=lang, variety=variety)
         assert rs_norm == py_norm, f"Normalizer mismatch [{lang}/{variety}]:\n  PY: {py_norm}\n  RS: {rs_norm}"
-        if lang != "zh":
-            py_ids = py_fe.encode(lang, text, variety=variety)
-            rs_ids = eng.encode(text, lang=lang, variety=variety)
-            assert rs_ids == py_ids, f"Token mismatch [{lang}/{variety}]: {text}"
+        py_ids = py_fe.encode_batch(lang, [text], variety=variety, allow_overrides=True)[0]
+        rs_ids = eng.encode(text, lang=lang, variety=variety)
+        assert rs_ids == py_ids, f"Token mismatch [{lang}/{variety}]: {text}"
 
 
 @pytest.mark.skipif(not BUNDLE_DIR.is_dir(), reason="Local Mini-12L bundle not present")

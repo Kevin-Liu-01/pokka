@@ -29,7 +29,6 @@ import signal
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import safetensors.torch
@@ -49,7 +48,6 @@ from training.modules.utils import disable_grad, stamp_state_names
 from pokka.data.shards import atomic_json
 from pokka.vocoder.dataset import (
     CROP_END,
-    CROP_MID,
     CROP_START,
     LookaheadGTVocoderDataset,
     load_val_panel,
@@ -164,26 +162,71 @@ def apply_calibrated_latent_jitter(
     prob: float,
     ar_rho: float = 0.0,
     channel_std: torch.Tensor | None = None,
+    *,
+    std_min: float = 0.0,
+    heavy_prob: float = 0.0,
+    heavy_std_max: float = 0.0,
+    nyquist_std: float = 0.0,
+    nyquist_prob: float = 0.0,
 ) -> torch.Tensor:
-    """Add isotropic or AR(1) temporally-correlated latent residuals matching TTS flow errors."""
-    if std <= 0.0 or prob <= 0.0:
-        return z
+    """Add isotropic, mixture-scaled AR(1), or 12.5 Hz alternating latent residuals matching TTS flow errors.
+
+    When `std_min == 0.0` and `heavy_prob == 0.0` and `nyquist_std == 0.0`, matches legacy v2 behavior:
+    each batch item gets scale `std` with probability `prob`, else `0.0`.
+    When `std_min > 0.0` or `heavy_prob > 0.0`, draws per-sample scale from a clean-anchored two-tier mixture:
+    - `u < heavy_prob`: `Uniform(std, max(std, heavy_std_max))` (Mini / noisy zero-shot residual regime)
+    - `heavy_prob <= u < prob`: `Uniform(std_min, std)` (Flagship studio/multilingual residual regime)
+    - `u >= prob`: `0.0` (exact clean GT anchor)
+    Optional `nyquist_std > 0` independently injects frame-alternating `(-1)^t` 12.5 Hz ripple perturbations
+    so the vocoder learns to suppress frame-boundary warble and boost harmonicity (HNR).
+    """
     B, T, D = z.shape
-    mask = (torch.rand((B, 1, 1), device=z.device) < prob).to(z.dtype)
-    eps = torch.randn_like(z)
-    if ar_rho > 0.0:
-        rho = float(min(max(ar_rho, 0.0), 0.98))
-        scale = math.sqrt(max(1e-6, 1.0 - rho * rho))
-        # Exact stationary AR(1) recursion over T (T=36 is tiny, fast on GPU)
-        buf = [eps[:, 0, :]]
-        for t in range(1, T):
-            buf.append(rho * buf[-1] + scale * eps[:, t, :])
-        eps = torch.stack(buf, dim=1)
-    if channel_std is not None:
-        noise = eps * channel_std.to(device=z.device, dtype=z.dtype).view(1, 1, D) * std
-    else:
-        noise = eps * std
-    return z + noise * mask
+    out = z
+    cstd = (
+        channel_std.to(device=z.device, dtype=z.dtype).view(1, 1, D)
+        if channel_std is not None
+        else None
+    )
+
+    if std > 0.0 and prob > 0.0:
+        if std_min > 0.0 or heavy_prob > 0.0:
+            u = torch.rand((B, 1, 1), device=z.device, dtype=z.dtype)
+            r = torch.rand((B, 1, 1), device=z.device, dtype=z.dtype)
+            lo = min(float(std_min), float(std))
+            hi_heavy = max(float(std), float(heavy_std_max))
+            mod_scale = lo + r * (float(std) - lo)
+            heavy_scale = float(std) + r * (hi_heavy - float(std))
+            sigma = torch.where(
+                u < float(heavy_prob),
+                heavy_scale,
+                torch.where(u < float(prob), mod_scale, torch.zeros_like(u)),
+            )
+        else:
+            sigma = (torch.rand((B, 1, 1), device=z.device) < prob).to(z.dtype) * float(std)
+
+        eps = torch.randn_like(z)
+        if ar_rho > 0.0:
+            rho = float(min(max(ar_rho, 0.0), 0.98))
+            scale = math.sqrt(max(1e-6, 1.0 - rho * rho))
+            # Exact stationary AR(1) recursion over T (T=36 is tiny, fast on GPU)
+            buf = [eps[:, 0, :]]
+            for t in range(1, T):
+                buf.append(rho * buf[-1] + scale * eps[:, t, :])
+            eps = torch.stack(buf, dim=1)
+        noise = eps * cstd if cstd is not None else eps
+        out = out + noise * sigma
+
+    if nyquist_std > 0.0 and nyquist_prob > 0.0 and T >= 2:
+        n_mask = (torch.rand((B, 1, 1), device=z.device) < nyquist_prob).to(z.dtype)
+        n_scale = (0.5 + 0.5 * torch.rand((B, 1, 1), device=z.device, dtype=z.dtype)) * float(nyquist_std)
+        alt = torch.ones((1, T, 1), device=z.device, dtype=z.dtype)
+        alt[:, 1::2, :] = -1.0
+        amp = torch.randn((B, 1, D), device=z.device, dtype=z.dtype)
+        if cstd is not None:
+            amp = amp * cstd
+        out = out + amp * alt * (n_scale * n_mask)
+
+    return out
 
 
 def slice_aligned_batch(
@@ -344,13 +387,18 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--hop-length", type=int, default=240)
     p.add_argument("--istft-lookahead-hops", type=int, default=2)
     p.add_argument("--stft-disc-channels", type=int, default=32)
-    # Stage 2 warm-start & robustness
+    # Stage 2 / v3 warm-start & robustness
     p.add_argument("--init-from", type=str, default=None)
     p.add_argument("--init-ckpt", type=str, default=None, help="Warm-start EMA gen + disc from Stage 1 latest.pt")
-    p.add_argument("--lang-profile", choices=["balanced", "studio"], default="balanced")
+    p.add_argument("--lang-profile", choices=["balanced", "studio", "studio_v3"], default="balanced")
     p.add_argument("--latent-jitter-std", type=float, default=0.0)
+    p.add_argument("--latent-jitter-std-min", type=float, default=0.0, help="Lower bound for uniform moderate jitter mixture")
     p.add_argument("--latent-jitter-prob", type=float, default=0.35)
+    p.add_argument("--latent-heavy-prob", type=float, default=0.0, help="Fraction of batch receiving heavy Mini/Seed TTS jitter")
+    p.add_argument("--latent-heavy-std-max", type=float, default=0.0, help="Upper bound for heavy TTS jitter tier")
     p.add_argument("--latent-ar-rho", type=float, default=0.0, help="AR(1) temporal correlation for latent jitter")
+    p.add_argument("--latent-nyquist-std", type=float, default=0.0, help="12.5 Hz frame-alternating ripple jitter std")
+    p.add_argument("--latent-nyquist-prob", type=float, default=0.0, help="Probability of applying 12.5 Hz ripple jitter")
     p.add_argument("--latent-channel-std-json", type=str, default=None, help="Optional 32-dim per-channel residual std JSON")
     p.add_argument("--mimi-target-prob", type=float, default=0.0)
     # Training
@@ -362,10 +410,19 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--start-prob", type=float, default=0.20)
     p.add_argument("--end-prob", type=float, default=0.15)
     p.add_argument("--lr", type=float, default=2e-4)
+    p.add_argument("--lr-disc", type=float, default=None, help="Optional separate discriminator peak LR (defaults to --lr)")
     p.add_argument("--min-lr", type=float, default=2e-5)
     p.add_argument("--lr-warmup", type=int, default=1000)
     p.add_argument("--gan-start-step", type=int, default=1500)
+    p.add_argument(
+        "--disc-warmup-steps",
+        type=int,
+        default=0,
+        help="Steps after --gan-start-step where only disc trains before enabling gen GAN losses",
+    )
     # Rebalanced loss weights (layer-normalized FM)
+    p.add_argument("--stft-fft-sizes", type=str, default="512,1024,2048", help="Comma-separated MR-STFT FFT sizes")
+    p.add_argument("--phase-fft-sizes", type=str, default="512,960,1024", help="Comma-separated phase loss FFT sizes")
     p.add_argument("--lambda-mel", type=float, default=25.0)
     p.add_argument("--lambda-stft", type=float, default=3.0)
     p.add_argument("--lambda-phase", type=float, default=2.0)
@@ -376,10 +433,16 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--num-workers", type=int, default=8)
     p.add_argument("--log-every", type=int, default=100)
     p.add_argument("--eval-every", type=int, default=2500)
+    p.add_argument("--eval-jitter-std", type=float, default=0.0, help="Optional deterministic jittered-latent val eval std")
+    p.add_argument("--eval-jitter-ar-rho", type=float, default=0.12)
+    p.add_argument("--eval-step0", action="store_true", help="Log step-0 baseline eval before training")
+    p.add_argument("--best-metric", choices=["mel", "dual_mel_stft"], default="mel")
     p.add_argument("--export-every", type=int, default=10000)
+    p.add_argument("--export-prefix", type=str, default="vocos-v2", help="Filename prefix for exported safetensors")
     p.add_argument("--ckpt-every", type=int, default=5000)
     p.add_argument("--seed", type=int, default=472)
     p.add_argument("--resume", action="store_true")
+    p.add_argument("--dry-run", action="store_true", help="Verify data, model, init, 1 train step, and Q8 export then exit")
     return p.parse_args()
 
 
@@ -422,13 +485,14 @@ def main() -> None:
         seed=o.seed,
         rank=rank,
     )
+    eff_workers = 0 if o.dry_run else o.num_workers
     loader = DataLoader(
         dataset,
-        batch_size=o.local_batch_size,
-        num_workers=o.num_workers,
+        batch_size=(min(2, o.local_batch_size) if o.dry_run else o.local_batch_size),
+        num_workers=eff_workers,
         pin_memory=(device.type == "cuda"),
-        persistent_workers=(o.num_workers > 0),
-        prefetch_factor=(4 if o.num_workers > 0 else None),
+        persistent_workers=(eff_workers > 0),
+        prefetch_factor=(4 if eff_workers > 0 else None),
     )
 
     mimi = load_frozen_mimi(o.model_config, o.mimi_weights, device)
@@ -450,10 +514,14 @@ def main() -> None:
         f"tail_frames={o.tail_frames} must be >= lookahead_frames={gen.lookahead_frames}"
     )
 
+    stft_ffts = tuple(int(x.strip()) for x in o.stft_fft_sizes.split(",") if x.strip())
+    phase_ffts = tuple(int(x.strip()) for x in o.phase_fft_sizes.split(",") if x.strip())
+    phase_hops = tuple(n // 4 for n in phase_ffts)
+
     disc = VocosV2Discriminator(stft_channels=o.stft_disc_channels).to(device)
     mel_loss_fn = MultiScaleMelLoss(sample_rate=24000).to(device)
-    stft_loss_fn = MultiResolutionSTFTLoss().to(device)
-    phase_loss_fn = AntiWrappingPhaseLoss().to(device)
+    stft_loss_fn = MultiResolutionSTFTLoss(fft_sizes=stft_ffts).to(device)
+    phase_loss_fn = AntiWrappingPhaseLoss(fft_sizes=phase_ffts, hop_sizes=phase_hops).to(device)
 
     channel_std: torch.Tensor | None = None
     if o.latent_channel_std_json:
@@ -486,10 +554,81 @@ def main() -> None:
         if rank == 0:
             print(f"VOCODER_V2_INIT_FROM (override gen weights) {o.init_from}", flush=True)
 
+    if o.dry_run:
+        if rank == 0:
+            import tempfile
+            from pokka.inference.export import convert_torch_vocos_weights
+
+            print(
+                f"VOCODER_DRY_RUN_START langs={len(dataset.langs)} profile={o.lang_profile} "
+                f"stft_ffts={stft_ffts} phase_ffts={phase_ffts} prefix={o.export_prefix}",
+                flush=True,
+            )
+            vl, _, vw = load_val_panel(o.manifest_dir, filename=o.val_panel_file)
+            print(f"VOCODER_DRY_RUN_VAL_PANEL n={len(vw)} shape={tuple(vw.shape)} langs={len(set(vl))}", flush=True)
+            wav_cpu, crop_modes = next(iter(loader))
+            wav_full = wav_cpu.unsqueeze(1).to(device)
+            z_clean = mimi_encode_batch(mimi, wav_full)
+            z = apply_calibrated_latent_jitter(
+                z_clean,
+                std=o.latent_jitter_std,
+                prob=max(o.latent_jitter_prob, 1.0) if o.latent_jitter_std > 0 else 0.0,
+                ar_rho=o.latent_ar_rho,
+                channel_std=channel_std,
+                std_min=o.latent_jitter_std_min,
+                heavy_prob=o.latent_heavy_prob,
+                heavy_std_max=o.latent_heavy_std_max,
+                nyquist_std=o.latent_nyquist_std,
+                nyquist_prob=o.latent_nyquist_prob,
+            )
+            y_hat_full = gen(z)
+            y_ref, y_hat = slice_aligned_batch(
+                wav_full,
+                y_hat_full,
+                crop_modes,
+                train_samples=o.train_frames * 1920,
+                warmup_samples=o.warmup_frames * 1920,
+                tail_samples=o.tail_frames * 1920,
+            )
+            y_rs, y_gs, _, _ = disc(y_ref, y_hat.detach())
+            loss_d = hinge_disc_loss(y_rs, y_gs)
+            loss_d.backward()
+            _, y_gs_g, fmap_rs, fmap_gs = disc(y_ref, y_hat)
+            loss_g = (
+                o.lambda_mel * mel_loss_fn(y_hat, y_ref)
+                + o.lambda_stft * stft_loss_fn(y_hat, y_ref)
+                + o.lambda_phase * phase_loss_fn(y_hat, y_ref)
+                + o.lambda_adv * hinge_gen_loss(y_gs_g)
+                + o.lambda_fm * feature_matching_loss(fmap_rs, fmap_gs)
+            )
+            loss_g.backward()
+            assert torch.isfinite(loss_d) and torch.isfinite(loss_g), (loss_d, loss_g)
+            with tempfile.TemporaryDirectory() as td:
+                tp = Path(td) / f"{o.export_prefix}-dryrun.safetensors"
+                export_vocoder_v2_safetensors(gen, tp, ema=None, step=0)
+                q8_w, q8_meta = convert_torch_vocos_weights(tp, mode="q8", group_size=64)
+                vc = q8_meta["config"]
+                assert q8_meta["arch"] == "vocos" and q8_meta["mode"] == "q8"
+                assert vc["lookahead_frames"] == 2 and vc["dim"] == 640 and vc["num_layers"] == 10
+                assert vc["n_fft"] == 960 and vc["hop_length"] == 240
+                assert vc["pre_right_pad"] == 1 and sum(vc["block_right_pads"]) == 6
+                assert vc["istft_lookahead_hops"] == 2
+                assert "vocos.head.scales" in q8_w and q8_w["vocos.head.weight"].dtype == np.uint32
+            print(
+                f"VOCODER_DRY_RUN_OK batch={tuple(wav_full.shape)} z={tuple(z.shape)} "
+                f"loss_g={loss_g.item():.4f} loss_d={loss_d.item():.4f} "
+                f"q8_tensors={len(q8_w)} lookahead={vc['lookahead_frames']}",
+                flush=True,
+            )
+        if distributed:
+            dist.destroy_process_group()
+        return
+
     # Pre-encode fixed held-out GT validation panel on rank 0
     val_langs: list[str] = []
     val_wav: torch.Tensor | None = None
     val_z: torch.Tensor | None = None
+    val_z_jit: torch.Tensor | None = None
     val_mimi: torch.Tensor | None = None
     mimi_baseline: dict[str, float] = {}
     if rank == 0:
@@ -503,6 +642,17 @@ def main() -> None:
             mis.append(mb.cpu())
         val_z = torch.cat(zs, dim=0)
         val_mimi = torch.cat(mis, dim=0)
+        if o.eval_jitter_std > 0.0:
+            cpu_state = torch.random.get_rng_state()
+            torch.manual_seed(9001)
+            val_z_jit = apply_calibrated_latent_jitter(
+                val_z,
+                std=o.eval_jitter_std,
+                prob=1.0,
+                ar_rho=o.eval_jitter_ar_rho,
+                channel_std=(channel_std.cpu() if channel_std is not None else None),
+            )
+            torch.random.set_rng_state(cpu_state)
         m_mels, m_stfts, m_phases, m_r100, gt_r100 = [], [], [], [], []
         for i in range(0, len(val_wav), 16):
             yb = val_wav[i : i + 16].to(device)
@@ -540,7 +690,11 @@ def main() -> None:
             f"lookahead_frames={gen.lookahead_frames} "
             f"gen_params={n_gen/1e6:.2f}M disc_params={n_disc/1e6:.2f}M "
             f"world_size={world_size} global_bs={o.local_batch_size * world_size} "
-            f"ckpt_dir={ckpt_dir} jitter_std={o.latent_jitter_std} ar_rho={o.latent_ar_rho}",
+            f"ckpt_dir={ckpt_dir} jitter_std={o.latent_jitter_std} jitter_min={o.latent_jitter_std_min} "
+            f"heavy_p={o.latent_heavy_prob} heavy_max={o.latent_heavy_std_max} "
+            f"ar_rho={o.latent_ar_rho} nyquist_std={o.latent_nyquist_std} "
+            f"disc_warmup={o.disc_warmup_steps} stft_ffts={stft_ffts} phase_ffts={phase_ffts} "
+            f"export_prefix={o.export_prefix}",
             flush=True,
         )
         atomic_json(
@@ -555,9 +709,11 @@ def main() -> None:
             },
         )
 
+    lr_d_peak = o.lr_disc if o.lr_disc is not None else o.lr
+    min_lr_d = o.min_lr * (lr_d_peak / max(o.lr, 1e-12))
     ema = EMA(gen, decay=o.ema_decay)
     opt_g = torch.optim.AdamW(gen.parameters(), lr=o.lr, betas=(0.8, 0.9), weight_decay=0.01)
-    opt_d = torch.optim.AdamW(disc.parameters(), lr=o.lr, betas=(0.8, 0.9), weight_decay=0.01)
+    opt_d = torch.optim.AdamW(disc.parameters(), lr=lr_d_peak, betas=(0.8, 0.9), weight_decay=0.01)
 
     start_step = 0
     best_val_score = float("inf")
@@ -576,6 +732,79 @@ def main() -> None:
                 f"VOCODER_V2_RESUMED step={start_step} best_val_score={best_val_score:.4f}",
                 flush=True,
             )
+
+    def _run_eval(step_num: int, do_export_samples: bool) -> dict[str, float]:
+        sample_dir = ckpt_dir / "val_samples" / f"step-{step_num:06d}" if do_export_samples else None
+        ev_ema = evaluate_gt_panel(
+            gen,
+            ema,
+            val_z,
+            val_wav,
+            val_mimi,
+            val_langs,
+            mel_loss_fn,
+            stft_loss_fn,
+            phase_loss_fn,
+            device,
+            sample_dir=sample_dir,
+            tag="ema",
+        )
+        ev_raw = evaluate_gt_panel(
+            gen,
+            None,
+            val_z,
+            val_wav,
+            val_mimi,
+            val_langs,
+            mel_loss_fn,
+            stft_loss_fn,
+            phase_loss_fn,
+            device,
+            sample_dir=sample_dir,
+            tag="raw",
+        )
+        ev = {**ev_ema, **ev_raw}
+        jit_str = ""
+        if val_z_jit is not None:
+            ev_jit_ema = evaluate_gt_panel(
+                gen,
+                ema,
+                val_z_jit,
+                val_wav,
+                val_mimi,
+                val_langs,
+                mel_loss_fn,
+                stft_loss_fn,
+                phase_loss_fn,
+                device,
+                sample_dir=None,
+                tag="jit_ema",
+            )
+            ev.update(ev_jit_ema)
+            jit_str = (
+                f" jit_mel={ev['val_mel_jit_ema']:.4f} "
+                f"jit_stft={ev['val_stft_jit_ema']:.4f} "
+                f"jit_phase={ev['val_phase_jit_ema']:.4f}"
+            )
+        print(
+            f"VOCODER_V2_EVAL step={step_num:06d} "
+            f"ema_mel={ev['val_mel_ema']:.4f} raw_mel={ev['val_mel_raw']:.4f} "
+            f"ema_stft={ev['val_stft_ema']:.4f} ema_phase={ev['val_phase_ema']:.4f} "
+            f"r100_ema={ev['val_ripple100_ema']:.4f} r200_ema={ev['val_ripple200_ema']:.4f}"
+            f"{jit_str}",
+            flush=True,
+        )
+        with (run / "metrics.jsonl").open("a") as f:
+            f.write(json.dumps({"step": step_num, **ev}) + "\n")
+        return ev
+
+    if o.eval_step0 and start_step == 0:
+        if distributed:
+            dist.barrier()
+        if rank == 0:
+            _run_eval(0, do_export_samples=False)
+        if distributed:
+            dist.barrier()
 
     gen_ddp = DDP(gen, device_ids=[device.index]) if distributed else gen
     disc_ddp = DDP(disc, device_ids=[device.index]) if distributed else disc
@@ -639,18 +868,24 @@ def main() -> None:
             prob=o.latent_jitter_prob,
             ar_rho=o.latent_ar_rho,
             channel_std=channel_std,
+            std_min=o.latent_jitter_std_min,
+            heavy_prob=o.latent_heavy_prob,
+            heavy_std_max=o.latent_heavy_std_max,
+            nyquist_std=o.latent_nyquist_std,
+            nyquist_prob=o.latent_nyquist_prob,
         )
 
         lr_g = cosine_lr(step, o.lr_warmup, o.steps, o.lr, o.min_lr)
         set_lr(opt_g, lr_g)
-        use_gan = step >= o.gan_start_step
-        if use_gan:
+        use_disc = step >= o.gan_start_step
+        use_gen_gan = step >= (o.gan_start_step + o.disc_warmup_steps)
+        if use_disc:
             lr_d = cosine_lr(
                 step - o.gan_start_step,
                 o.lr_warmup,
                 max(1, o.steps - o.gan_start_step),
-                o.lr,
-                o.min_lr,
+                lr_d_peak,
+                min_lr_d,
             )
             set_lr(opt_d, lr_d)
 
@@ -668,7 +903,7 @@ def main() -> None:
 
         # 1. Discriminator step
         d_loss_val = 0.0
-        if use_gan:
+        if use_disc:
             opt_d.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
                 y_rs, y_gs, _, _ = disc_ddp(y_ref, y_hat.detach())
@@ -691,7 +926,7 @@ def main() -> None:
 
         adv_val = 0.0
         fm_val = 0.0
-        if use_gan:
+        if use_gen_gan:
             for p in disc.parameters():
                 p.requires_grad_(False)
             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
@@ -703,7 +938,7 @@ def main() -> None:
             fm_val = float(loss_fm.item())
 
         loss_g.backward()
-        if use_gan:
+        if use_gen_gan:
             for p in disc.parameters():
                 p.requires_grad_(True)
         torch.nn.utils.clip_grad_norm_(gen_ddp.parameters(), o.grad_clip)
@@ -722,7 +957,7 @@ def main() -> None:
             dt = time.perf_counter() - t0
             sps = o.log_every / max(dt, 1e-6)
             print(
-                f"[vocos_v2] step={next_step:06d}/{o.steps} "
+                f"[{o.export_prefix}] step={next_step:06d}/{o.steps} "
                 f"mel={np.mean(metrics_acc['mel']):.4f} "
                 f"stft={np.mean(metrics_acc['stft']):.4f} "
                 f"phase={np.mean(metrics_acc['phase']):.4f} "
@@ -746,53 +981,22 @@ def main() -> None:
             if distributed:
                 dist.barrier()
             if rank == 0:
-                sample_dir = ckpt_dir / "val_samples" / f"step-{next_step:06d}" if do_export else None
-                ev_ema = evaluate_gt_panel(
-                    gen,
-                    ema,
-                    val_z,
-                    val_wav,
-                    val_mimi,
-                    val_langs,
-                    mel_loss_fn,
-                    stft_loss_fn,
-                    phase_loss_fn,
-                    device,
-                    sample_dir=sample_dir,
-                    tag="ema",
-                )
-                ev_raw = evaluate_gt_panel(
-                    gen,
-                    None,
-                    val_z,
-                    val_wav,
-                    val_mimi,
-                    val_langs,
-                    mel_loss_fn,
-                    stft_loss_fn,
-                    phase_loss_fn,
-                    device,
-                    sample_dir=sample_dir,
-                    tag="raw",
-                )
-                ev = {**ev_ema, **ev_raw}
-                print(
-                    f"VOCODER_V2_EVAL step={next_step:06d} "
-                    f"ema_mel={ev['val_mel_ema']:.4f} raw_mel={ev['val_mel_raw']:.4f} "
-                    f"ema_stft={ev['val_stft_ema']:.4f} ema_phase={ev['val_phase_ema']:.4f} "
-                    f"r100_ema={ev['val_ripple100_ema']:.4f} r200_ema={ev['val_ripple200_ema']:.4f}",
-                    flush=True,
-                )
-                with (run / "metrics.jsonl").open("a") as f:
-                    f.write(json.dumps({"step": next_step, **ev}) + "\n")
-
+                ev = _run_eval(next_step, do_export_samples=do_export)
                 use_ema_best = next_step >= 10000 or o.init_ckpt is not None or o.init_from is not None
-                score = ev["val_mel_ema"] if use_ema_best else ev["val_mel_raw"]
+                if o.best_metric == "dual_mel_stft" and val_z_jit is not None and use_ema_best:
+                    score = (
+                        0.45 * ev["val_mel_ema"]
+                        + 0.45 * ev["val_mel_jit_ema"]
+                        + 0.05 * ev["val_stft_ema"]
+                        + 0.05 * ev["val_stft_jit_ema"]
+                    )
+                else:
+                    score = ev["val_mel_ema"] if use_ema_best else ev["val_mel_raw"]
                 if score < best_val_score:
                     best_val_score = score
                     export_vocoder_v2_safetensors(
                         gen,
-                        run / "vocos-v2-best.safetensors",
+                        run / f"{o.export_prefix}-best.safetensors",
                         ema=(ema if use_ema_best else None),
                         step=next_step,
                         val_mel=score,
@@ -802,7 +1006,7 @@ def main() -> None:
                 if do_export:
                     export_vocoder_v2_safetensors(
                         gen,
-                        ckpt_dir / f"vocos-v2-ema-step-{next_step:06d}.safetensors",
+                        ckpt_dir / f"{o.export_prefix}-ema-step-{next_step:06d}.safetensors",
                         ema=ema,
                         step=next_step,
                         val_mel=ev["val_mel_ema"],
@@ -811,7 +1015,7 @@ def main() -> None:
                     )
                     export_vocoder_v2_safetensors(
                         gen,
-                        ckpt_dir / f"vocos-v2-raw-step-{next_step:06d}.safetensors",
+                        ckpt_dir / f"{o.export_prefix}-raw-step-{next_step:06d}.safetensors",
                         ema=None,
                         step=next_step,
                         val_mel=ev["val_mel_raw"],
@@ -820,7 +1024,7 @@ def main() -> None:
                     )
                     export_vocoder_v2_safetensors(
                         gen,
-                        ckpt_dir / "vocos-v2-latest-ema.safetensors",
+                        ckpt_dir / f"{o.export_prefix}-latest-ema.safetensors",
                         ema=ema,
                         step=next_step,
                         val_mel=ev["val_mel_ema"],
@@ -834,6 +1038,14 @@ def main() -> None:
             if distributed:
                 dist.barrier()
             save_ckpt(next_step)
+            if stop_requested and rank == 0:
+                export_vocoder_v2_safetensors(
+                    gen,
+                    ckpt_dir / f"{o.export_prefix}-latest-ema.safetensors",
+                    ema=ema,
+                    step=next_step,
+                    variant="ema",
+                )
             if distributed:
                 dist.barrier()
             if stop_requested:
@@ -842,7 +1054,7 @@ def main() -> None:
                 break
 
     if rank == 0:
-        print(f"VOCODER_V2_DONE best_val_mel={best_val_score:.4f}", flush=True)
+        print(f"VOCODER_V2_DONE best_val_score={best_val_score:.4f}", flush=True)
     if distributed:
         dist.destroy_process_group()
 

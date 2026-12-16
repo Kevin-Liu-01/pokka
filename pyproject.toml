@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77", "setuptools-rust>=1.10", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -11,8 +11,6 @@ license = { file = "LICENSE" }
 requires-python = ">=3.12"
 dependencies = [
     "huggingface-hub>=0.25",
-    "mlx>=0.25; sys_platform == 'darwin' and platform_machine == 'arm64'",
-    "mlx-audio>=0.4; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "numpy>=1.26",
     "pyyaml>=6.0",
     "regex>=2024.5",
@@ -24,7 +22,9 @@ dependencies = [
 
 [project.optional-dependencies]
 cjk = [
-    "pypinyin>=0.51",
+    "pypinyin>=0.55",
+    "ToJyutping>=3.2",
+    "pyopenjtalk-plus>=0.4",
 ]
 train = [
     "torch>=2.5",
@@ -37,7 +37,13 @@ dev = [
 include = ["pokka*"]
 
 [tool.setuptools.package-data]
-"pokka.frontend" = ["tokenizer-v5.json", "frontend-pin.json", "assets/*.json.gz", "assets/LICENSES.md"]
+"pokka.frontend" = ["tokenizer-v5.json", "frontend-pin.json", "assets/*.json.gz", "assets/*.bin.gz", "assets/LICENSES.md", "assets/READINGS-LICENSES.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[[tool.setuptools-rust.ext-modules]]
+target = "pokka._native"
+path = "rust/pokka-py/Cargo.toml"
+binding = "PyO3"
+debug = false

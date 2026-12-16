@@ -169,3 +169,16 @@ def fullcontext_tokens(labels) -> list[str]:
 
 def _kana_tokens(reading: str) -> list[str]:
     return [f"<ja:{chr(ord(c) + 96) if 'ぁ' <= c <= 'ゖ' else c}>" for c in reading]
+
+
+def openjtalk_tokens(span: str) -> list[str]:
+    """Resolve contextual Japanese readings for the native frontend."""
+    try:
+        import pyopenjtalk
+    except ModuleNotFoundError as exc:
+        raise ImportError("Japanese synthesis requires pokka-tts[cjk] or pyopenjtalk-plus") from exc
+    try:
+        tokens = fullcontext_tokens(pyopenjtalk.extract_fullcontext(span))
+    except KeyError:
+        tokens = []
+    return tokens or _kana_tokens(pyopenjtalk.g2p(span, kana=True))

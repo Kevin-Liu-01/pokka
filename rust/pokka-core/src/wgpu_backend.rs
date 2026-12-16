@@ -1,16 +1,14 @@
-//! Universal GPU compute backend (`wgpu` / WGSL) for Pokka v5 B=1 decode.
-//! Runs the ENTIRE 12L/28L transformer + KV cache + 50% Partial RoPE + Value Residual +
-//! GQA SDPA + SwiGLU + fused 1-step FlowNet inside ONE `wgpu::CommandEncoder` per audio frame!
-//!
-//! Works identically on:
-//! - macOS Metal, Linux/Windows/Android Vulkan, Windows DX12 (`feature = "wgpu-gpu"`)
-//! - Browser WebGPU in Chrome / Safari / Edge (`feature = "wgpu-web"`)
+//! Shared native and browser WebGPU inference. Prefix attention is batched
+//! across tokens. Autoregressive frames share a command encoder until a
+//! streaming boundary, where EOS is checked before committing vocoder state.
 
-use crate::model::{GenParams, GenStats, PokkaModel, SimpleRng};
+use crate::model::{GenParams, GenStats, PokkaModel, SimpleRng, Timer};
 use crate::ops::{LinearWeights, QLinear};
-use crate::transformer::KvCache;
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
+
+mod vocos;
+const BATCH: usize = 8;
 
 const WGSL_SHADERS: &str = r#"
 struct GemvParams {
@@ -163,8 +161,8 @@ const WGSL_ELEM_SHADERS: &str = r#"
 struct NormParams {
     dim: u32,
     eps: f32,
-    add_residual: u32,
-    pad: u32,
+    pad0: u32,
+    pad1: u32,
 }
 
 @group(0) @binding(0) var<uniform> np: NormParams;
@@ -175,13 +173,13 @@ struct NormParams {
 var<workgroup> nsmem: array<f32, 64>;
 
 @compute @workgroup_size(64)
-fn rms_norm_op(@builtin(local_invocation_id) lid: vec3<u32>) {
+fn rms_norm_op(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) lid: vec3<u32>) {
     let tid = lid.x;
     let dim = np.dim;
     var ss: f32 = 0.0;
     var i: u32 = tid;
     while (i < dim) {
-        let v = src[i];
+        let v = src[wg.y * dim + i];
         ss = fma(v, v, ss);
         i = i + 64u;
     }
@@ -200,12 +198,7 @@ fn rms_norm_op(@builtin(local_invocation_id) lid: vec3<u32>) {
     let inv = inverseSqrt((nsmem[0] + nsmem[1]) / f32(dim) + np.eps);
     i = tid;
     while (i < dim) {
-        let v = src[i] * inv * weight[i];
-        if (np.add_residual != 0u) {
-            dst[i] = dst[i] + v;
-        } else {
-            dst[i] = v;
-        }
+        dst[wg.y * dim + i] = src[wg.y * dim + i] * inv * weight[i];
         i = i + 64u;
     }
 }
@@ -217,9 +210,9 @@ fn swiglu_op(
     let i = gid.x;
     let ff = np.dim;
     if (i >= ff) { return; }
-    let g = src[i];
-    let u = src[ff + i];
-    dst[i] = (g / (1.0 + exp(-g))) * u;
+    let g = src[gid.y * 2u * ff + i];
+    let u = src[gid.y * 2u * ff + ff + i];
+    dst[gid.y * ff + i] = (g / (1.0 + exp(-g))) * u;
 }
 
 @compute @workgroup_size(64)
@@ -236,6 +229,87 @@ fn add_vec_op(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i >= np.dim) { return; }
     dst[i] = src[i] + weight[i];
 }
+
+@compute @workgroup_size(64)
+fn residual(@builtin(global_invocation_id) id: vec3u) {
+    if (id.x < np.dim) {
+        let i = id.y * np.dim + id.x;
+        dst[i] += src[i];
+    }
+}
+"#;
+
+const WGSL_RMS_FUSED_SHADER: &str = r#"
+struct NormParams {
+    dim: u32,
+    eps: f32,
+    pad0: u32,
+    pad1: u32,
+}
+@group(0) @binding(0) var<uniform> np: NormParams;
+@group(0) @binding(1) var<storage, read> delta: array<f32>;
+@group(0) @binding(2) var<storage, read> post_w: array<f32>;
+@group(0) @binding(3) var<storage, read> next_w: array<f32>;
+@group(0) @binding(4) var<storage, read_write> x_buf: array<f32>;
+@group(0) @binding(5) var<storage, read_write> norm_out: array<f32>;
+
+var<workgroup> smem1: array<f32, 64>;
+var<workgroup> smem2: array<f32, 64>;
+
+@compute @workgroup_size(64)
+fn rms_post_pre(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) lid: vec3<u32>) {
+    let tid = lid.x;
+    let dim = np.dim;
+    let base = wg.y * dim;
+    var ss1: f32 = 0.0;
+    var i: u32 = tid;
+    while (i < dim) {
+        let v = delta[base + i];
+        ss1 = fma(v, v, ss1);
+        i = i + 64u;
+    }
+    smem1[tid] = ss1;
+    workgroupBarrier();
+    if (tid < 32u) { smem1[tid] = smem1[tid] + smem1[tid + 32u]; }
+    workgroupBarrier();
+    if (tid < 16u) { smem1[tid] = smem1[tid] + smem1[tid + 16u]; }
+    workgroupBarrier();
+    if (tid < 8u) { smem1[tid] = smem1[tid] + smem1[tid + 8u]; }
+    workgroupBarrier();
+    if (tid < 4u) { smem1[tid] = smem1[tid] + smem1[tid + 4u]; }
+    workgroupBarrier();
+    if (tid < 2u) { smem1[tid] = smem1[tid] + smem1[tid + 2u]; }
+    workgroupBarrier();
+    let inv1 = inverseSqrt((smem1[0] + smem1[1]) / f32(dim) + np.eps);
+
+    var ss2: f32 = 0.0;
+    i = tid;
+    while (i < dim) {
+        let a = x_buf[base + i] + delta[base + i] * inv1 * post_w[i];
+        x_buf[base + i] = a;
+        ss2 = fma(a, a, ss2);
+        i = i + 64u;
+    }
+    smem2[tid] = ss2;
+    workgroupBarrier();
+    if (tid < 32u) { smem2[tid] = smem2[tid] + smem2[tid + 32u]; }
+    workgroupBarrier();
+    if (tid < 16u) { smem2[tid] = smem2[tid] + smem2[tid + 16u]; }
+    workgroupBarrier();
+    if (tid < 8u) { smem2[tid] = smem2[tid] + smem2[tid + 8u]; }
+    workgroupBarrier();
+    if (tid < 4u) { smem2[tid] = smem2[tid] + smem2[tid + 4u]; }
+    workgroupBarrier();
+    if (tid < 2u) { smem2[tid] = smem2[tid] + smem2[tid + 2u]; }
+    workgroupBarrier();
+    let inv2 = inverseSqrt((smem2[0] + smem2[1]) / f32(dim) + np.eps);
+
+    i = tid;
+    while (i < dim) {
+        norm_out[base + i] = x_buf[base + i] * inv2 * next_w[i];
+        i = i + 64u;
+    }
+}
 "#;
 
 const WGSL_ATTN_SHADERS: &str = r#"
@@ -246,12 +320,8 @@ struct AttnParams {
     head_dim: u32,
     rope_dims: u32,
     capacity: u32,
-    slot: u32,
     flags: u32, // bit0=gated, bit1=has_qk_norm, bit2=has_v_res, bit3=return_v0
     scale: f32,
-    pad0: u32,
-    pad1: u32,
-    pad2: u32,
 }
 
 @group(0) @binding(0) var<uniform> ap: AttnParams;
@@ -264,6 +334,10 @@ struct AttnParams {
 @group(0) @binding(7) var<storage, read_write> v_cache: array<f32>;
 @group(0) @binding(8) var<storage, read_write> attn_out: array<f32>;
 
+// xy = causal position and prefix length (zero during decoding)
+@group(0) @binding(9) var<uniform> pos: vec2u;
+var<workgroup> scores: array<f32, 2048>;
+var<workgroup> parts: array<vec2f, 256>;
 var<workgroup> asmem: array<f32, 64>;
 var<workgroup> kv_tmp: array<f32, 64>;
 
@@ -280,7 +354,8 @@ fn kv_update(
     let has_qk = (ap.flags & 2u) != 0u;
     let has_vres = (ap.flags & 4u) != 0u;
     let ret_v0 = (ap.flags & 8u) != 0u;
-    let kv_off = select(ap.d_model, 2u * ap.d_model, gated);
+    let width = select(ap.d_model, 2u * ap.d_model, gated);
+    let kv_off = width + wg.y * (width + 2u * kv_dim);
 
     // 1. K: load, RMSNorm, partial RoPE, store into k_cache[kh, slot, d]
     let k_raw = proj_buf[kv_off + kh * 64u + d];
@@ -308,69 +383,71 @@ fn kv_update(
         let pair = d >> 1u;
         let is_odd = (d & 1u) == 1u;
         let freq = 1.0 / pow(10000.0, f32(2u * pair) / f32(ap.rope_dims));
-        let ang = f32(ap.slot) * freq;
+        let ang = f32((pos.x + wg.y)) * freq;
         let c = cos(ang);
         let s = sin(ang);
         let x0 = kv_tmp[2u * pair];
         let x1 = kv_tmp[2u * pair + 1u];
         k_rot = select(x0 * c - x1 * s, x0 * s + x1 * c, is_odd);
     }
-    let cache_idx = (kh * ap.capacity + ap.slot) * 64u + d;
-    k_cache[cache_idx] = k_rot;
+    let cache_idx = (kh * ap.capacity + (pos.x + wg.y)) * 64u + d;
+    k_cache[(kh*64u + d)*ap.capacity + pos.x + wg.y] = k_rot;
 
     // 2. V: raw v0 capture + optional value residual + store into v_cache[kh, slot, d]
     let v_raw = proj_buf[kv_off + kv_dim + kh * 64u + d];
     if (ret_v0) {
-        v0_buf[kh * 64u + d] = v_raw;
+        v0_buf[wg.y * kv_dim + kh * 64u + d] = v_raw;
     }
     var v_val = v_raw;
     if (has_vres) {
         let lam = v_res_lam[kh];
-        v_val = (1.0 - lam) * v_raw + lam * v0_buf[kh * 64u + d];
+        v_val = (1.0 - lam) * v_raw + lam * v0_buf[wg.y * kv_dim + kh * 64u + d];
     }
     v_cache[cache_idx] = v_val;
 }
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(256)
 fn sdpa_step(
     @builtin(workgroup_id) wg: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>,
 ) {
     let h = wg.x;
     if (h >= ap.num_heads) { return; }
-    let d = lid.x; // 0..64 (head_dim == 64)
+    let lane = lid.x;
+    let d = lane%64u; // 0..64 (head_dim == 64)
     let heads_per_kv = ap.num_heads / ap.num_kv_heads;
     let kh = h / heads_per_kv;
     let gated = (ap.flags & 1u) != 0u;
     let has_qk = (ap.flags & 2u) != 0u;
 
     // 1. Q: load, RMSNorm, partial RoPE
-    let q_raw = proj_buf[h * 64u + d];
+    let offset = wg.y * (select(ap.d_model, 2u * ap.d_model, gated) + 128u * ap.num_kv_heads);
+    let q_raw = proj_buf[offset + h * 64u + d];
     var q_val = q_raw;
     if (has_qk) {
-        asmem[d] = q_raw * q_raw;
+        if (lane<64u) {asmem[d] = q_raw * q_raw;}
         workgroupBarrier();
-        if (d < 32u) { asmem[d] = asmem[d] + asmem[d + 32u]; }
+        if (lane < 32u) { asmem[d] = asmem[d] + asmem[d + 32u]; }
         workgroupBarrier();
-        if (d < 16u) { asmem[d] = asmem[d] + asmem[d + 16u]; }
+        if (lane < 16u) { asmem[d] = asmem[d] + asmem[d + 16u]; }
         workgroupBarrier();
-        if (d < 8u) { asmem[d] = asmem[d] + asmem[d + 8u]; }
+        if (lane < 8u) { asmem[d] = asmem[d] + asmem[d + 8u]; }
         workgroupBarrier();
-        if (d < 4u) { asmem[d] = asmem[d] + asmem[d + 4u]; }
+        if (lane < 4u) { asmem[d] = asmem[d] + asmem[d + 4u]; }
         workgroupBarrier();
-        if (d < 2u) { asmem[d] = asmem[d] + asmem[d + 2u]; }
+        if (lane < 2u) { asmem[d] = asmem[d] + asmem[d + 2u]; }
         workgroupBarrier();
         let inv = inverseSqrt((asmem[0] + asmem[1]) / 64.0 + 1e-6);
         q_val = q_raw * inv * q_norm_w[d];
     }
-    kv_tmp[d] = q_val;
+    if (lane<64u) {kv_tmp[d] = q_val;}
     workgroupBarrier();
     var q_rot = q_val;
     if (d < ap.rope_dims) {
         let pair = d >> 1u;
         let is_odd = (d & 1u) == 1u;
         let freq = 1.0 / pow(10000.0, f32(2u * pair) / f32(ap.rope_dims));
-        let ang = f32(ap.slot) * freq;
+        let ang = f32((pos.x + wg.y)) * freq;
         let c = cos(ang);
         let s = sin(ang);
         let x0 = kv_tmp[2u * pair];
@@ -378,42 +455,59 @@ fn sdpa_step(
         q_rot = select(x0 * c - x1 * s, x0 * s + x1 * c, is_odd);
     }
 
-    // 2. Online-softmax SDPA across s = 0..=slot
-    let attend_len = ap.slot + 1u;
-    let kv_base = kh * ap.capacity * 64u;
-    var m_max: f32 = -1e30;
-    var l_sum: f32 = 0.0;
-    var o_acc: f32 = 0.0;
-
-    for (var s: u32 = 0u; s < attend_len; s = s + 1u) {
-        let idx = kv_base + s * 64u + d;
-        asmem[d] = q_rot * k_cache[idx];
+    // One lane per key, then one lane per output channel. Tiling keeps
+    // workgroup storage bounded even for a large KV cache.
+    let len = max(pos.y, pos.x + wg.y + 1u);
+    let base = kh * ap.capacity * 64u;
+    workgroupBarrier();
+    if (lane<64u) {kv_tmp[d] = q_rot * ap.scale;}
+    workgroupBarrier();
+    var sum = 0.0;
+    var value = 0.0;
+    var peak = -1e30;
+    for (var first = 0u; first < len; first += 2048u) {
+        let end = min(first + 2048u, len);
+        var local_max = peak;
+        for (var t = first+lane; t < end; t += 256u) {
+            var dotp = 0.;
+            for (var c = 0u; c < 64u; c++) {
+                dotp = fma(kv_tmp[c], k_cache[base+c*ap.capacity+t], dotp);
+            }
+            scores[t-first] = dotp;
+            local_max = max(local_max,dotp);
+        }
+        parts[lane] = vec2f(local_max,0.);
         workgroupBarrier();
-        if (d < 32u) { asmem[d] = asmem[d] + asmem[d + 32u]; }
+        for (var stride = 128u; stride > 0u; stride /= 2u) {
+            if (lane < stride) { parts[lane] = max(parts[lane],parts[lane+stride]); }
+            workgroupBarrier();
+        }
+        let next_peak = parts[0].x;
+        let scale = exp(peak-next_peak);
+        value *= scale;
+        sum *= scale;
+        peak = next_peak;
+        for (var t = first+lane; t < end; t += 256u) {
+            scores[t-first] = exp(scores[t-first]-peak);
+        }
         workgroupBarrier();
-        if (d < 16u) { asmem[d] = asmem[d] + asmem[d + 16u]; }
+        for (var t = first + lane/64u; t < end; t+=4u) {
+            let w = scores[t-first];
+            value = fma(w,v_cache[base+t*64u+d],value);
+            sum += w;
+        }
         workgroupBarrier();
-        if (d < 8u) { asmem[d] = asmem[d] + asmem[d + 8u]; }
-        workgroupBarrier();
-        if (d < 4u) { asmem[d] = asmem[d] + asmem[d + 4u]; }
-        workgroupBarrier();
-        if (d < 2u) { asmem[d] = asmem[d] + asmem[d + 2u]; }
-        workgroupBarrier();
-        let score = (asmem[0] + asmem[1]) * ap.scale;
-        let new_m = max(m_max, score);
-        let alpha = exp(m_max - new_m);
-        let p = exp(score - new_m);
-        l_sum = l_sum * alpha + p;
-        o_acc = o_acc * alpha + p * v_cache[idx];
-        m_max = new_m;
     }
-
-    var out_v = o_acc / l_sum;
+    parts[lane] = vec2f(value,sum);
+    workgroupBarrier();
+    if (lane>=64u) {return;}
+    let result = parts[d] + parts[d+64u] + parts[d+128u] + parts[d+192u];
+    var out_v = result.x / result.y;
     if (gated) {
-        let g = proj_buf[ap.d_model + h * 64u + d];
+        let g = proj_buf[offset + ap.d_model + h * 64u + d];
         out_v = out_v * (1.0 / (1.0 + exp(-g)));
     }
-    attn_out[h * 64u + d] = out_v;
+    attn_out[wg.y * ap.d_model + h * 64u + d] = out_v;
 }
 "#;
 
@@ -524,8 +618,8 @@ struct GemvParams {
 struct NormParams {
     dim: u32,
     eps: f32,
-    add_residual: u32,
-    pad: u32,
+    pad0: u32,
+    pad1: u32,
 }
 
 #[repr(C)]
@@ -537,12 +631,8 @@ struct AttnParams {
     head_dim: u32,
     rope_dims: u32,
     capacity: u32,
-    slot: u32,
     flags: u32,
     scale: f32,
-    pad0: u32,
-    pad1: u32,
-    pad2: u32,
 }
 
 #[repr(C)]
@@ -571,7 +661,48 @@ struct GpuLinear {
     bias_buf: wgpu::Buffer,
 }
 
+fn group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    buffers: &[&wgpu::Buffer],
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout,
+        entries: &buffers
+            .iter()
+            .enumerate()
+            .map(|(i, b)| wgpu::BindGroupEntry {
+                binding: i as u32,
+                resource: b.as_entire_binding(),
+            })
+            .collect::<Vec<_>>(),
+    })
+}
+
 impl GpuLinear {
+    fn bind(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        x: &wgpu::Buffer,
+        y: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        group(
+            device,
+            layout,
+            &[
+                &self.params_buf,
+                x,
+                &self.packed_buf,
+                &self.scales_buf,
+                &self.qbiases_buf,
+                &self.bias_buf,
+                y,
+            ],
+        )
+    }
+
     fn upload(device: &wgpu::Device, lin: &QLinear) -> Self {
         let dummy_u32 = [0u32; 1];
         let dummy_f32 = [0.0f32; 1];
@@ -632,9 +763,20 @@ impl GpuLinear {
             contents: packed_bytes,
             usage: wgpu::BufferUsages::STORAGE,
         });
+        let scales_padded: Vec<f32>;
+        let scales_bytes = if scales_slice.len() % 4 != 0 {
+            scales_padded = scales_slice
+                .iter()
+                .copied()
+                .chain(std::iter::repeat_n(0.0, 4 - scales_slice.len() % 4))
+                .collect();
+            bytemuck::cast_slice(&scales_padded)
+        } else {
+            bytemuck::cast_slice(scales_slice)
+        };
         let scales_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("w_scales"),
-            contents: bytemuck::cast_slice(scales_slice),
+            contents: scales_bytes,
             usage: wgpu::BufferUsages::STORAGE,
         });
         let qbiases_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -683,9 +825,10 @@ struct GpuFlowBlock {
 }
 
 struct PrebuiltDispatch {
-    pipeline_idx: usize,
+    pipeline: wgpu::ComputePipeline,
     bind_group: wgpu::BindGroup,
     wg_x: u32,
+    batched: Option<(wgpu::ComputePipeline, u32)>,
 }
 
 pub struct WgpuEngine {
@@ -693,24 +836,23 @@ pub struct WgpuEngine {
     pub queue: wgpu::Queue,
     pub adapter_name: String,
 
-    pipelines: Vec<wgpu::ComputePipeline>,
     step_ops: Vec<PrebuiltDispatch>,
 
-    // Per-step dynamic upload/readback buffers
+    // Autoregressive state and batch staging buffers
     prev_buf: wgpu::Buffer,
     noise_buf: wgpu::Buffer,
     next_lat_buf: wgpu::Buffer,
     eos_buf: wgpu::Buffer,
     readback_buf: wgpu::Buffer,
-    u_attn_params: Vec<wgpu::Buffer>,
-
-    // KV cache buffers
+    frames: wgpu::Buffer,
+    position: wgpu::Buffer,
+    prefix: wgpu::Buffer,
+    speaker: PrebuiltDispatch,
+    speaker_input: wgpu::Buffer,
+    speaker_output: wgpu::Buffer,
+    vocoder: Option<vocos::GpuVocos>,
+    transformer_end: usize,
     kv_capacity: usize,
-    k_caches: Vec<wgpu::Buffer>,
-    v_caches: Vec<wgpu::Buffer>,
-
-    // Keep owned weight & scratch buffers alive for all prebuilt bind groups
-    _owned_buffers: Vec<wgpu::Buffer>,
 }
 
 fn upload_f32(device: &wgpu::Device, data: &[f32]) -> wgpu::Buffer {
@@ -733,6 +875,14 @@ fn alloc_rw(device: &wgpu::Device, len_f32: usize, extra: wgpu::BufferUsages) ->
 impl WgpuEngine {
     /// Async constructor (works on both native and browser WebGPU!).
     pub async fn new_async(model: &PokkaModel, kv_capacity: usize) -> Result<Self, String> {
+        Self::open(model, kv_capacity, false).await
+    }
+
+    async fn open(
+        model: &PokkaModel,
+        kv_capacity: usize,
+        hardware_only: bool,
+    ) -> Result<Self, String> {
         let instance = wgpu::Instance::default();
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
@@ -742,13 +892,25 @@ impl WgpuEngine {
             })
             .await
             .ok_or_else(|| "No WebGPU/GPU adapter found".to_string())?;
-        let adapter_name = format!("{} ({:?})", adapter.get_info().name, adapter.get_info().backend);
+        let info = adapter.get_info();
+        if hardware_only && info.device_type == wgpu::DeviceType::Cpu {
+            return Err("WebGPU adapter is software-only".into());
+        }
+        let adapter_name = format!("{} ({:?})", info.name, info.backend);
+        // Metal reports a conservative family-wide minimum of four lanes.
+        // Apple M-series GPUs execute a full 32-lane SIMD group.
+        let simd32 = adapter.limits().min_subgroup_size >= 32
+            || (info.backend == wgpu::Backend::Metal && info.name.starts_with("Apple M"));
 
         let (device, queue) = adapter
             .request_device(
                 &wgpu::DeviceDescriptor {
                     label: Some("pokka_wgpu"),
-                    required_features: wgpu::Features::empty(),
+                    required_features: if simd32 {
+                        adapter.features() & wgpu::Features::SUBGROUP
+                    } else {
+                        wgpu::Features::empty()
+                    },
                     required_limits: adapter.limits(),
                     memory_hints: wgpu::MemoryHints::Performance,
                 },
@@ -758,6 +920,11 @@ impl WgpuEngine {
             .map_err(|e| format!("Failed to request GPU device: {e}"))?;
 
         Self::from_device(device, queue, adapter_name, model, kv_capacity)
+    }
+
+    #[cfg(feature = "wgpu-gpu")]
+    pub fn hardware(model: &PokkaModel, kv_capacity: usize) -> Result<Self, String> {
+        pollster::block_on(Self::open(model, kv_capacity, true))
     }
 
     #[cfg(feature = "wgpu-gpu")]
@@ -774,16 +941,32 @@ impl WgpuEngine {
     ) -> Result<Self, String> {
         let arch = &model.config.arch;
         if arch.head_dim() != 64 {
-            return Err(format!("wgpu backend currently expects head_dim=64, got {}", arch.head_dim()));
+            return Err(format!(
+                "wgpu backend currently expects head_dim=64, got {}",
+                arch.head_dim()
+            ));
         }
 
+        let simd = device.features().contains(wgpu::Features::SUBGROUP);
+        let reduce = simd.then(|| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("simd_reduce"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("wgpu_backend/reduce.wgsl").into()),
+            })
+        });
         let mod_gemv = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("pokka_gemv"),
-            source: wgpu::ShaderSource::Wgsl(WGSL_SHADERS.into()),
+            source: wgpu::ShaderSource::Wgsl(
+                (WGSL_SHADERS.to_owned() + include_str!("wgpu_backend/matmul.wgsl")).into(),
+            ),
         });
         let mod_elem = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("pokka_elem"),
             source: wgpu::ShaderSource::Wgsl(WGSL_ELEM_SHADERS.into()),
+        });
+        let mod_rms_fused = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("pokka_rms_fused"),
+            source: wgpu::ShaderSource::Wgsl(WGSL_RMS_FUSED_SHADER.into()),
         });
         let mod_attn = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("pokka_attn"),
@@ -794,87 +977,47 @@ impl WgpuEngine {
             source: wgpu::ShaderSource::Wgsl(WGSL_FLOW_SHADERS.into()),
         });
 
-        let mk_entry = |binding: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
         let u_ty = wgpu::BufferBindingType::Uniform;
         let ro_ty = wgpu::BufferBindingType::Storage { read_only: true };
         let rw_ty = wgpu::BufferBindingType::Storage { read_only: false };
+        let make_layout = |label: &str, types: &[wgpu::BufferBindingType]| {
+            let entries: Vec<_> = types
+                .iter()
+                .enumerate()
+                .map(|(i, &ty)| wgpu::BindGroupLayoutEntry {
+                    binding: i as u32,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                })
+                .collect();
+            let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries: &entries,
+            });
+            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[&bgl],
+                push_constant_ranges: &[],
+            });
+            (bgl, pl)
+        };
 
-        let bgl_gemv = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bgl_gemv"),
-            entries: &[
-                mk_entry(0, u_ty),
-                mk_entry(1, ro_ty),
-                mk_entry(2, ro_ty),
-                mk_entry(3, ro_ty),
-                mk_entry(4, ro_ty),
-                mk_entry(5, ro_ty),
-                mk_entry(6, rw_ty),
-            ],
-        });
-        let bgl_elem = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bgl_elem"),
-            entries: &[
-                mk_entry(0, u_ty),
-                mk_entry(1, ro_ty),
-                mk_entry(2, ro_ty),
-                mk_entry(3, rw_ty),
-            ],
-        });
-        let bgl_attn = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bgl_attn"),
-            entries: &[
-                mk_entry(0, u_ty),
-                mk_entry(1, ro_ty),
-                mk_entry(2, ro_ty),
-                mk_entry(3, ro_ty),
-                mk_entry(4, ro_ty),
-                mk_entry(5, rw_ty),
-                mk_entry(6, rw_ty),
-                mk_entry(7, rw_ty),
-                mk_entry(8, rw_ty),
-            ],
-        });
-        let bgl_flow = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bgl_flow"),
-            entries: &[
-                mk_entry(0, u_ty),
-                mk_entry(1, ro_ty),
-                mk_entry(2, ro_ty),
-                mk_entry(3, ro_ty),
-                mk_entry(4, ro_ty),
-                mk_entry(5, rw_ty),
-            ],
-        });
-
-        let pl_gemv = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pl_gemv"),
-            bind_group_layouts: &[&bgl_gemv],
-            push_constant_ranges: &[],
-        });
-        let pl_elem = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pl_elem"),
-            bind_group_layouts: &[&bgl_elem],
-            push_constant_ranges: &[],
-        });
-        let pl_attn = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pl_attn"),
-            bind_group_layouts: &[&bgl_attn],
-            push_constant_ranges: &[],
-        });
-        let pl_flow = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pl_flow"),
-            bind_group_layouts: &[&bgl_flow],
-            push_constant_ranges: &[],
-        });
+        let (bgl_gemv, pl_gemv) =
+            make_layout("gemv", &[u_ty, ro_ty, ro_ty, ro_ty, ro_ty, ro_ty, rw_ty]);
+        let (bgl_elem, pl_elem) = make_layout("elem", &[u_ty, ro_ty, ro_ty, rw_ty]);
+        let (bgl_rms_fused, pl_rms_fused) =
+            make_layout("rms_fused", &[u_ty, ro_ty, ro_ty, ro_ty, rw_ty, rw_ty]);
+        let (bgl_attn, pl_attn) = make_layout(
+            "attn",
+            &[u_ty, ro_ty, ro_ty, ro_ty, ro_ty, rw_ty, rw_ty, rw_ty, rw_ty, u_ty],
+        );
+        let (bgl_flow, pl_flow) =
+            make_layout("flow", &[u_ty, ro_ty, ro_ty, ro_ty, ro_ty, rw_ty]);
 
         let mk_pipe = |module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, entry: &str| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -882,17 +1025,34 @@ impl WgpuEngine {
                 layout: Some(layout),
                 module,
                 entry_point: Some(entry),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    zero_initialize_workgroup_memory: false,
+                    ..Default::default()
+                },
                 cache: None,
             })
         };
 
-        let p_q4_gemv = mk_pipe(&mod_gemv, &pl_gemv, "q4_gemv");
-        let p_q8_gemv = mk_pipe(&mod_gemv, &pl_gemv, "q8_gemv");
-        let p_f32_gemv = mk_pipe(&mod_gemv, &pl_gemv, "f32_gemv");
+        let p_q4_gemv = mk_pipe(
+            reduce.as_ref().unwrap_or(&mod_gemv),
+            &pl_gemv,
+            if simd { "simd_q4" } else { "q4_gemv" },
+        );
+        let p_q8_gemv = mk_pipe(
+            reduce.as_ref().unwrap_or(&mod_gemv),
+            &pl_gemv,
+            if simd { "simd_q8" } else { "q8_gemv" },
+        );
+        let p_f32_gemv = mk_pipe(
+            reduce.as_ref().unwrap_or(&mod_gemv),
+            &pl_gemv,
+            if simd { "simd_dense" } else { "f32_gemv" },
+        );
         let p_rms_norm = mk_pipe(&mod_elem, &pl_elem, "rms_norm_op");
+        let p_rms_fused = mk_pipe(&mod_rms_fused, &pl_rms_fused, "rms_post_pre");
         let p_swiglu = mk_pipe(&mod_elem, &pl_elem, "swiglu_op");
         let p_add_silu = mk_pipe(&mod_elem, &pl_elem, "add_silu_op");
+        let p_residual = mk_pipe(&mod_elem, &pl_elem, "residual");
         let p_add_vec = mk_pipe(&mod_elem, &pl_elem, "add_vec_op");
         let p_kv_update = mk_pipe(&mod_attn, &pl_attn, "kv_update");
         let p_sdpa = mk_pipe(&mod_attn, &pl_attn, "sdpa_step");
@@ -908,10 +1068,18 @@ impl WgpuEngine {
         for layer in &model.transformer.layers {
             let attn = &layer.self_attn;
             let mut flags = 0u32;
-            if attn.gated_attn { flags |= 1; }
-            if attn.q_norm.is_some() { flags |= 2; }
-            if attn.v_res_lam.is_some() { flags |= 4; }
-            if attn.return_v { flags |= 8; }
+            if attn.gated_attn {
+                flags |= 1;
+            }
+            if attn.q_norm.is_some() {
+                flags |= 2;
+            }
+            if attn.v_res_lam.is_some() {
+                flags |= 4;
+            }
+            if attn.return_v {
+                flags |= 8;
+            }
 
             let q_norm_w = attn
                 .q_norm
@@ -936,12 +1104,8 @@ impl WgpuEngine {
                 head_dim: arch.head_dim() as u32,
                 rope_dims: arch.rope_dims() as u32,
                 capacity: kv_capacity as u32,
-                slot: 0,
                 flags,
                 scale: attn.scale,
-                pad0: 0,
-                pad1: 0,
-                pad2: 0,
             };
             let ap_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("attn_params"),
@@ -992,11 +1156,13 @@ impl WgpuEngine {
                 has_affine: 1,
                 eps: 1e-6,
             };
-            u_flow_blk_params.push(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("flow_blk_params"),
-                contents: bytemuck::bytes_of(&fp),
-                usage: wgpu::BufferUsages::UNIFORM,
-            }));
+            u_flow_blk_params.push(
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("flow_blk_params"),
+                    contents: bytemuck::bytes_of(&fp),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                }),
+            );
         }
         let u_flow_final_params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("flow_final_params"),
@@ -1018,29 +1184,45 @@ impl WgpuEngine {
         let fc = fn_net.model_channels;
 
         let prev_buf = alloc_rw(&device, ldim, wgpu::BufferUsages::COPY_DST);
-        let x_buf = alloc_rw(&device, d, wgpu::BufferUsages::empty());
-        let norm_buf = alloc_rw(&device, d, wgpu::BufferUsages::empty());
-        let proj_buf = alloc_rw(&device, proj_dim, wgpu::BufferUsages::empty());
-        let v0_buf = alloc_rw(&device, kv_dim, wgpu::BufferUsages::empty());
-        let attn_out_buf = alloc_rw(&device, d, wgpu::BufferUsages::empty());
-        let proj_out_buf = alloc_rw(&device, d, wgpu::BufferUsages::empty());
-        let ffn_buf = alloc_rw(&device, 2 * ff, wgpu::BufferUsages::empty());
-        let ffn_act_buf = alloc_rw(&device, ff, wgpu::BufferUsages::empty());
+        let position = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("position"),
+            size: 8,
+            mapped_at_creation: false,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let rows = kv_capacity.next_multiple_of(32);
+        let x_buf = alloc_rw(&device, rows * d, wgpu::BufferUsages::COPY_DST);
+        let norm_buf = alloc_rw(&device, rows * d, wgpu::BufferUsages::COPY_SRC);
+        let proj_buf = alloc_rw(&device, rows * proj_dim, wgpu::BufferUsages::empty());
+        let v0_buf = alloc_rw(&device, rows * kv_dim, wgpu::BufferUsages::empty());
+        let attn_out_buf = alloc_rw(&device, rows * d, wgpu::BufferUsages::empty());
+        let proj_out_buf = alloc_rw(&device, rows * d, wgpu::BufferUsages::empty());
+        let ffn_buf = alloc_rw(&device, rows * 2 * ff, wgpu::BufferUsages::empty());
+        let ffn_act_buf = alloc_rw(&device, rows * ff, wgpu::BufferUsages::empty());
         let z_buf = alloc_rw(&device, cond_dim, wgpu::BufferUsages::empty());
         let eos_buf = alloc_rw(&device, 1, wgpu::BufferUsages::COPY_SRC);
         let noise_buf = alloc_rw(&device, ldim, wgpu::BufferUsages::COPY_DST);
         let hf_buf = alloc_rw(&device, fc, wgpu::BufferUsages::empty());
         let yf_buf = alloc_rw(&device, fc, wgpu::BufferUsages::empty());
         let yf_act_buf = alloc_rw(&device, fc, wgpu::BufferUsages::empty());
-        let mods_buf = alloc_rw(&device, fn_net.fused_adaln.out_dim, wgpu::BufferUsages::empty());
+        let mods_buf = alloc_rw(
+            &device,
+            fn_net.fused_adaln.out_dim,
+            wgpu::BufferUsages::empty(),
+        );
         let u_buf = alloc_rw(&device, fc, wgpu::BufferUsages::empty());
         let m1_buf = alloc_rw(&device, fc, wgpu::BufferUsages::empty());
         let m2_buf = alloc_rw(&device, fc, wgpu::BufferUsages::empty());
         let vel_buf = alloc_rw(&device, ldim, wgpu::BufferUsages::empty());
         let next_lat_buf = alloc_rw(&device, ldim, wgpu::BufferUsages::COPY_SRC);
+        let frames = alloc_rw(
+            &device,
+            (ldim + 2) * BATCH,
+            wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+        );
         let readback_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("readback_33f"),
-            size: ((ldim + 1) * 4) as u64,
+            label: Some("decode_readback"),
+            size: ((ldim + 1) * 4 * BATCH) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -1053,83 +1235,98 @@ impl WgpuEngine {
             .map(|_| alloc_rw(&device, kv_elems, wgpu::BufferUsages::COPY_DST))
             .collect();
 
-        let mk_norm_u = |dim: usize, add_res: u32| {
+        let mk_norm_u = |dim: usize| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("norm_u"),
                 contents: bytemuck::bytes_of(&NormParams {
                     dim: dim as u32,
                     eps: 1e-6,
-                    add_residual: add_res,
-                    pad: 0,
+                    pad0: 0,
+                    pad1: 0,
                 }),
                 usage: wgpu::BufferUsages::UNIFORM,
             })
         };
-        let u_norm_d = mk_norm_u(d, 0);
-        let u_norm_d_res = mk_norm_u(d, 1);
-        let u_swiglu = mk_norm_u(ff, 0);
-        let u_add_silu = mk_norm_u(fc, 0);
-        let u_add_lat = mk_norm_u(ldim, 0);
-        let u_add_d = mk_norm_u(d, 0);
+        let u_norm_d = mk_norm_u(d);
+        let u_swiglu = mk_norm_u(ff);
+        let u_add_silu = mk_norm_u(fc);
+        let u_add_lat = mk_norm_u(ldim);
 
-        // Pipeline indices:
-        // 0=q4, 1=q8, 2=f32, 3=rms_norm, 4=swiglu, 5=add_silu, 6=add_vec,
-        // 7=kv_update, 8=sdpa, 9=ln_mod, 10=silu_inplace, 11=gated_res_add
-        let pipelines = vec![
-            p_q4_gemv, p_q8_gemv, p_f32_gemv, p_rms_norm, p_swiglu, p_add_silu, p_add_vec,
-            p_kv_update, p_sdpa, p_ln_mod, p_silu_inplace, p_gated_res_add,
+        let matrix_pipelines = [
+            mk_pipe(&mod_gemv, &pl_gemv, "q4_mm"),
+            mk_pipe(&mod_gemv, &pl_gemv, "q8_mm"),
+            mk_pipe(&mod_gemv, &pl_gemv, "dense_mm"),
         ];
-
-        // Pre-build ALL BindGroups ONCE for zero-allocation single-encoder execution!
+        let vectors = [p_q4_gemv, p_q8_gemv, p_f32_gemv];
         let mut step_ops: Vec<PrebuiltDispatch> = Vec::with_capacity(256);
-        let push_gemv = |ops: &mut Vec<PrebuiltDispatch>, lin: &GpuLinear, x: &wgpu::Buffer, y: &wgpu::Buffer| {
-            let (pid, wg_x) = match lin.kind {
-                GpuLinearKind::Q4 => (0, (lin.out_dim + 3) / 4),
-                GpuLinearKind::Q8 => (1, (lin.out_dim + 3) / 4),
-                GpuLinearKind::F32 => (2, lin.out_dim),
+        let project = |lin: &GpuLinear, x: &wgpu::Buffer, y: &wgpu::Buffer| {
+            let idx = lin.kind as usize;
+            let width = match lin.kind {
+                GpuLinearKind::Q4 | GpuLinearKind::Q8 if simd => lin.out_dim,
+                GpuLinearKind::Q4 | GpuLinearKind::Q8 => lin.out_dim.div_ceil(4),
+                GpuLinearKind::F32 => lin.out_dim,
             };
-            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &bgl_gemv,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: lin.params_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: x.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: lin.packed_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 3, resource: lin.scales_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 4, resource: lin.qbiases_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 5, resource: lin.bias_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 6, resource: y.as_entire_binding() },
-                ],
-            });
-            ops.push(PrebuiltDispatch { pipeline_idx: pid, bind_group: bg, wg_x });
+            PrebuiltDispatch {
+                pipeline: vectors[idx].clone(),
+                bind_group: lin.bind(&device, &bgl_gemv, x, y),
+                wg_x: width,
+                batched: Some((matrix_pipelines[idx].clone(), lin.out_dim.div_ceil(32))),
+            }
         };
-        let push_elem = |ops: &mut Vec<PrebuiltDispatch>, pid: usize, u: &wgpu::Buffer, src: &wgpu::Buffer, w: &wgpu::Buffer, dst: &wgpu::Buffer, wg_x: u32| {
-            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &bgl_elem,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: u.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: src.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: w.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 3, resource: dst.as_entire_binding() },
-                ],
+        let push_elem = |ops: &mut Vec<PrebuiltDispatch>,
+                         pipeline: &wgpu::ComputePipeline,
+                         u: &wgpu::Buffer,
+                         src: &wgpu::Buffer,
+                         w: &wgpu::Buffer,
+                         dst: &wgpu::Buffer,
+                         wg_x: u32| {
+            let bg = group(&device, &bgl_elem, &[u, src, w, dst]);
+            ops.push(PrebuiltDispatch {
+                batched: None,
+                pipeline: pipeline.clone(),
+                bind_group: bg,
+                wg_x,
             });
-            ops.push(PrebuiltDispatch { pipeline_idx: pid, bind_group: bg, wg_x });
         };
-        let push_flow = |ops: &mut Vec<PrebuiltDispatch>, pid: usize, u: &wgpu::Buffer, x: &wgpu::Buffer, ln_w: &wgpu::Buffer, ln_b: &wgpu::Buffer, mods: &wgpu::Buffer, out: &wgpu::Buffer, wg_x: u32| {
-            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &bgl_flow,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: u.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: x.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: ln_w.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 3, resource: ln_b.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 4, resource: mods.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 5, resource: out.as_entire_binding() },
-                ],
+        let push_flow = |ops: &mut Vec<PrebuiltDispatch>,
+                         pipeline: &wgpu::ComputePipeline,
+                         u: &wgpu::Buffer,
+                         x: &wgpu::Buffer,
+                         ln_w: &wgpu::Buffer,
+                         ln_b: &wgpu::Buffer,
+                         mods: &wgpu::Buffer,
+                         out: &wgpu::Buffer,
+                         wg_x: u32| {
+            let bg = group(&device, &bgl_flow, &[u, x, ln_w, ln_b, mods, out]);
+            ops.push(PrebuiltDispatch {
+                batched: None,
+                pipeline: pipeline.clone(),
+                bind_group: bg,
+                wg_x,
             });
-            ops.push(PrebuiltDispatch { pipeline_idx: pid, bind_group: bg, wg_x });
+        };
+
+        let push_rms_fused = |ops: &mut Vec<PrebuiltDispatch>,
+                              post_w: &wgpu::Buffer,
+                              next_w: &wgpu::Buffer| {
+            let bg = group(
+                &device,
+                &bgl_rms_fused,
+                &[
+                    &u_norm_d,
+                    &proj_out_buf,
+                    post_w,
+                    next_w,
+                    &x_buf,
+                    &norm_buf,
+                ],
+            );
+            ops.push(PrebuiltDispatch {
+                batched: None,
+                pipeline: p_rms_fused.clone(),
+                bind_group: bg,
+                wg_x: 1,
+            });
         };
 
         let d_u = d as u32;
@@ -1138,295 +1335,488 @@ impl WgpuEngine {
         let ldim_u = ldim as u32;
 
         // 1. x = input_linear(prev)
-        push_gemv(&mut step_ops, &input_linear, &prev_buf, &x_buf);
+        step_ops.push(project(&input_linear, &prev_buf, &x_buf));
 
         // 2. Transformer layers
+        let mut prefill_end = step_ops.len();
+        let mut norm_ready = false;
         for (l_idx, layer) in layers.iter().enumerate() {
-            push_elem(&mut step_ops, 3, &u_norm_d, &x_buf, &layer.norm1_w, &norm_buf, 1);
-            push_gemv(&mut step_ops, &layer.in_proj, &norm_buf, &proj_buf);
+            if !norm_ready {
+                push_elem(
+                    &mut step_ops,
+                    &p_rms_norm,
+                    &u_norm_d,
+                    &x_buf,
+                    &layer.norm1_w,
+                    &norm_buf,
+                    1,
+                );
+            }
+            step_ops.push(project(&layer.in_proj, &norm_buf, &proj_buf));
 
-            let mk_attn_bg = || device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &bgl_attn,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: u_attn_params[l_idx].as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: proj_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: layer.q_norm_w.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 3, resource: layer.k_norm_w.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 4, resource: layer.v_res_lam.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 5, resource: v0_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 6, resource: k_caches[l_idx].as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 7, resource: v_caches[l_idx].as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 8, resource: attn_out_buf.as_entire_binding() },
+            let attention = group(
+                &device,
+                &bgl_attn,
+                &[
+                    &u_attn_params[l_idx],
+                    &proj_buf,
+                    &layer.q_norm_w,
+                    &layer.k_norm_w,
+                    &layer.v_res_lam,
+                    &v0_buf,
+                    &k_caches[l_idx],
+                    &v_caches[l_idx],
+                    &attn_out_buf,
+                    &position,
                 ],
+            );
+            step_ops.push(PrebuiltDispatch {
+                batched: None,
+                pipeline: p_kv_update.clone(),
+                bind_group: attention.clone(),
+                wg_x: arch.num_kv_heads as u32,
             });
-            step_ops.push(PrebuiltDispatch { pipeline_idx: 7, bind_group: mk_attn_bg(), wg_x: arch.num_kv_heads as u32 });
-            step_ops.push(PrebuiltDispatch { pipeline_idx: 8, bind_group: mk_attn_bg(), wg_x: arch.num_heads as u32 });
+            // Prefix outputs are discarded; only the final layer's K/V cache is needed.
+            if l_idx + 1 == layers.len() {
+                prefill_end = step_ops.len();
+            }
+            step_ops.push(PrebuiltDispatch {
+                batched: None,
+                pipeline: p_sdpa.clone(),
+                bind_group: attention,
+                wg_x: arch.num_heads as u32,
+            });
 
-            push_gemv(&mut step_ops, &layer.out_proj, &attn_out_buf, &proj_out_buf);
+            step_ops.push(project(&layer.out_proj, &attn_out_buf, &proj_out_buf));
             if let Some(np) = &layer.norm1_post_w {
-                push_elem(&mut step_ops, 3, &u_norm_d_res, &proj_out_buf, np, &x_buf, 1);
+                push_rms_fused(&mut step_ops, np, &layer.norm2_w);
             } else {
-                push_elem(&mut step_ops, 6, &u_add_d, &x_buf, &proj_out_buf, &x_buf, (d_u + 63) / 64);
+                push_elem(
+                    &mut step_ops,
+                    &p_residual,
+                    &u_norm_d,
+                    &proj_out_buf,
+                    &dummy_f32_buf,
+                    &x_buf,
+                    d_u.div_ceil(64),
+                );
+                push_elem(
+                    &mut step_ops,
+                    &p_rms_norm,
+                    &u_norm_d,
+                    &x_buf,
+                    &layer.norm2_w,
+                    &norm_buf,
+                    1,
+                );
             }
 
-            push_elem(&mut step_ops, 3, &u_norm_d, &x_buf, &layer.norm2_w, &norm_buf, 1);
-            push_gemv(&mut step_ops, &layer.linear1, &norm_buf, &ffn_buf);
-            push_elem(&mut step_ops, 4, &u_swiglu, &ffn_buf, &dummy_f32_buf, &ffn_act_buf, (ff_u + 63) / 64);
-            push_gemv(&mut step_ops, &layer.linear2, &ffn_act_buf, &proj_out_buf);
+            step_ops.push(project(&layer.linear1, &norm_buf, &ffn_buf));
+            push_elem(
+                &mut step_ops,
+                &p_swiglu,
+                &u_swiglu,
+                &ffn_buf,
+                &dummy_f32_buf,
+                &ffn_act_buf,
+                ff_u.div_ceil(64),
+            );
+            step_ops.push(project(&layer.linear2, &ffn_act_buf, &proj_out_buf));
             if let Some(np) = &layer.norm2_post_w {
-                push_elem(&mut step_ops, 3, &u_norm_d_res, &proj_out_buf, np, &x_buf, 1);
+                let next_w = layers
+                    .get(l_idx + 1)
+                    .map_or(&out_norm_w, |nl| &nl.norm1_w);
+                push_rms_fused(&mut step_ops, np, next_w);
+                norm_ready = true;
             } else {
-                push_elem(&mut step_ops, 6, &u_add_d, &x_buf, &proj_out_buf, &x_buf, (d_u + 63) / 64);
+                push_elem(
+                    &mut step_ops,
+                    &p_residual,
+                    &u_norm_d,
+                    &proj_out_buf,
+                    &dummy_f32_buf,
+                    &x_buf,
+                    d_u.div_ceil(64),
+                );
+                norm_ready = false;
             }
         }
 
+        let transformer_end = prefill_end;
         // 3. out_norm -> optional z_proj -> out_eos
-        push_elem(&mut step_ops, 3, &u_norm_d, &x_buf, &out_norm_w, &norm_buf, 1);
+        if !norm_ready {
+            push_elem(
+                &mut step_ops,
+                &p_rms_norm,
+                &u_norm_d,
+                &x_buf,
+                &out_norm_w,
+                &norm_buf,
+                1,
+            );
+        }
         let z_src = if let Some(zp) = &z_proj {
-            push_gemv(&mut step_ops, zp, &norm_buf, &z_buf);
+            step_ops.push(project(zp, &norm_buf, &z_buf));
             &z_buf
         } else {
             &norm_buf
         };
-        push_gemv(&mut step_ops, &out_eos, z_src, &eos_buf);
+        step_ops.push(project(&out_eos, z_src, &eos_buf));
 
         // 4. Fused 1-step FlowNet
-        push_gemv(&mut step_ops, &flow_input_proj, &noise_buf, &hf_buf);
-        push_gemv(&mut step_ops, &flow_cond_embed, z_src, &yf_buf);
-        push_elem(&mut step_ops, 5, &u_add_silu, &yf_buf, &flow_t_const, &yf_act_buf, (fc_u + 63) / 64);
-        push_gemv(&mut step_ops, &flow_fused_adaln, &yf_act_buf, &mods_buf);
+        step_ops.push(project(&flow_input_proj, &noise_buf, &hf_buf));
+        step_ops.push(project(&flow_cond_embed, z_src, &yf_buf));
+        push_elem(
+            &mut step_ops,
+            &p_add_silu,
+            &u_add_silu,
+            &yf_buf,
+            &flow_t_const,
+            &yf_act_buf,
+            fc_u.div_ceil(64),
+        );
+        step_ops.push(project(&flow_fused_adaln, &yf_act_buf, &mods_buf));
 
         for (bi, blk) in flow_blocks.iter().enumerate() {
             let u_p = &u_flow_blk_params[bi];
-            push_flow(&mut step_ops, 9, u_p, &hf_buf, &blk.in_ln_w, &blk.in_ln_b, &mods_buf, &u_buf, 1);
-            push_gemv(&mut step_ops, &blk.mlp0, &u_buf, &m1_buf);
-            push_flow(&mut step_ops, 10, u_p, &hf_buf, &blk.in_ln_w, &blk.in_ln_b, &mods_buf, &m1_buf, (fc_u + 63) / 64);
-            push_gemv(&mut step_ops, &blk.mlp2, &m1_buf, &m2_buf);
-            push_flow(&mut step_ops, 11, u_p, &m2_buf, &blk.in_ln_w, &blk.in_ln_b, &mods_buf, &hf_buf, (fc_u + 63) / 64);
+            push_flow(
+                &mut step_ops,
+                &p_ln_mod,
+                u_p,
+                &hf_buf,
+                &blk.in_ln_w,
+                &blk.in_ln_b,
+                &mods_buf,
+                &u_buf,
+                1,
+            );
+            step_ops.push(project(&blk.mlp0, &u_buf, &m1_buf));
+            push_flow(
+                &mut step_ops,
+                &p_silu_inplace,
+                u_p,
+                &hf_buf,
+                &blk.in_ln_w,
+                &blk.in_ln_b,
+                &mods_buf,
+                &m1_buf,
+                fc_u.div_ceil(64),
+            );
+            step_ops.push(project(&blk.mlp2, &m1_buf, &m2_buf));
+            push_flow(
+                &mut step_ops,
+                &p_gated_res_add,
+                u_p,
+                &m2_buf,
+                &blk.in_ln_w,
+                &blk.in_ln_b,
+                &mods_buf,
+                &hf_buf,
+                fc_u.div_ceil(64),
+            );
         }
-        push_flow(&mut step_ops, 9, &u_flow_final_params, &hf_buf, &dummy_f32_buf, &dummy_f32_buf, &mods_buf, &u_buf, 1);
-        push_gemv(&mut step_ops, &flow_final_linear, &u_buf, &vel_buf);
-        push_elem(&mut step_ops, 6, &u_add_lat, &noise_buf, &vel_buf, &next_lat_buf, (ldim_u + 63) / 64);
+        push_flow(
+            &mut step_ops,
+            &p_ln_mod,
+            &u_flow_final_params,
+            &hf_buf,
+            &dummy_f32_buf,
+            &dummy_f32_buf,
+            &mods_buf,
+            &u_buf,
+            1,
+        );
+        step_ops.push(project(&flow_final_linear, &u_buf, &vel_buf));
+        push_elem(
+            &mut step_ops,
+            &p_add_vec,
+            &u_add_lat,
+            &noise_buf,
+            &vel_buf,
+            &next_lat_buf,
+            ldim_u.div_ceil(64),
+        );
 
-        // Collect all owned buffers so GPU allocations stay alive
-        let mut owned = Vec::new();
-        let keep_lin = |owned: &mut Vec<wgpu::Buffer>, l: GpuLinear| {
-            owned.push(l.params_buf);
-            owned.push(l.packed_buf);
-            owned.push(l.scales_buf);
-            owned.push(l.qbiases_buf);
-            owned.push(l.bias_buf);
-        };
-        keep_lin(&mut owned, input_linear);
-        for l in layers {
-            owned.push(l.norm1_w);
-            if let Some(b) = l.norm1_post_w { owned.push(b); }
-            keep_lin(&mut owned, l.in_proj);
-            owned.push(l.q_norm_w);
-            owned.push(l.k_norm_w);
-            owned.push(l.v_res_lam);
-            keep_lin(&mut owned, l.out_proj);
-            owned.push(l.norm2_w);
-            if let Some(b) = l.norm2_post_w { owned.push(b); }
-            keep_lin(&mut owned, l.linear1);
-            keep_lin(&mut owned, l.linear2);
-        }
-        owned.push(out_norm_w);
-        if let Some(zp) = z_proj { keep_lin(&mut owned, zp); }
-        keep_lin(&mut owned, out_eos);
-        keep_lin(&mut owned, flow_input_proj);
-        keep_lin(&mut owned, flow_cond_embed);
-        owned.push(flow_t_const);
-        keep_lin(&mut owned, flow_fused_adaln);
-        for b in flow_blocks {
-            owned.push(b.in_ln_w);
-            owned.push(b.in_ln_b);
-            keep_lin(&mut owned, b.mlp0);
-            keep_lin(&mut owned, b.mlp2);
-        }
-        keep_lin(&mut owned, flow_final_linear);
-        owned.extend([
-            x_buf, norm_buf, proj_buf, v0_buf, attn_out_buf, proj_out_buf, ffn_buf, ffn_act_buf,
-            z_buf, hf_buf, yf_buf, yf_act_buf, mods_buf, u_buf, m1_buf, m2_buf, vel_buf,
-            u_norm_d, u_norm_d_res, u_swiglu, u_add_silu, u_add_lat, u_add_d, u_flow_final_params,
-            dummy_f32_buf,
-        ]);
-        owned.extend(u_flow_blk_params);
-
+        // Bind groups retain their buffers. Reuse the normalization scratch
+        // for speaker projection before the transformer starts.
+        let speaker_input = alloc_rw(&device, rows * ldim, wgpu::BufferUsages::COPY_DST);
+        let speaker = project(
+            &GpuLinear::upload(&device, &model.speaker_proj),
+            &speaker_input,
+            &norm_buf,
+        );
+        let vocoder = vocos::GpuVocos::new(&device, model, &bgl_gemv, &matrix_pipelines);
         Ok(Self {
+            vocoder,
             device,
             queue,
             adapter_name,
-            pipelines,
+
             step_ops,
             prev_buf,
             noise_buf,
             next_lat_buf,
             eos_buf,
             readback_buf,
-            u_attn_params,
+            frames,
+            position,
+            prefix: x_buf,
+            transformer_end,
             kv_capacity,
-            k_caches,
-            v_caches,
-            _owned_buffers: owned,
+            speaker,
+            speaker_input,
+            speaker_output: norm_buf,
         })
     }
 
-    /// Upload CPU-prefilled KV cache slices (`[num_kv, len, head_dim]`) into GPU KV cache buffers.
-    pub fn upload_prefill_kv(&self, cache: &KvCache) -> Result<(), String> {
-        if cache.len > self.kv_capacity {
-            return Err(format!(
-                "Prefill len {} exceeds GPU kv_capacity {}",
-                cache.len, self.kv_capacity
-            ));
+    /// Process the bidirectional prefix directly into the resident KV cache.
+    /// The first audio BOS is decoded separately at slot "rows".
+    fn prefill(
+        &self,
+        model: &PokkaModel,
+        tokens: &[u32],
+        voice: &[f32],
+        voice_frames: usize,
+    ) -> Result<(), String> {
+        let arch = &model.config.arch;
+        let d = arch.d_model;
+        if voice_frames >= self.kv_capacity
+            || voice.len() != voice_frames * arch.ldim()
+            || tokens.len() + 1 >= self.kv_capacity - voice_frames
+        {
+            return Err("invalid voice length or prefix exceeds GPU cache capacity".into());
         }
-        let d = cache.head_dim;
-        let cpu_cap = cache.capacity;
-        let gpu_cap = self.kv_capacity;
-        for l in 0..cache.num_layers {
-            for kh in 0..cache.num_kv_heads {
-                let src_off = kh * cpu_cap * d;
-                let dst_byte_off = (kh * gpu_cap * d * 4) as u64;
-                let slice_len = cache.len * d;
-                self.queue.write_buffer(
-                    &self.k_caches[l],
-                    dst_byte_off,
-                    bytemuck::cast_slice(&cache.k[l][src_off..src_off + slice_len]),
-                );
-                self.queue.write_buffer(
-                    &self.v_caches[l],
-                    dst_byte_off,
-                    bytemuck::cast_slice(&cache.v[l][src_off..src_off + slice_len]),
-                );
+        let rows = 1 + voice_frames + tokens.len();
+        let bidirectional = arch.prefix_lm;
+        let embeddings: Vec<f32> = tokens
+            .iter()
+            .flat_map(|&id| {
+                let offset = (id as usize).min(model.embed_rows - 1) * d;
+                model.embed_weight[offset..offset + d].iter().copied()
+            })
+            .collect();
+        self.queue.write_buffer(
+            &self.prefix,
+            0,
+            bytemuck::cast_slice(&model.bos_before_voice[..d]),
+        );
+        self.queue.write_buffer(
+            &self.prefix,
+            ((voice_frames + 1) * d * 4) as u64,
+            bytemuck::cast_slice(&embeddings),
+        );
+        self.queue
+            .write_buffer(&self.speaker_input, 0, bytemuck::cast_slice(voice));
+        self.queue.write_buffer(
+            &self.position,
+            0,
+            bytemuck::cast_slice(&[0, if bidirectional { rows as u32 } else { 0 }]),
+        );
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        if voice_frames > 0 {
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                self.prefill_op(&mut pass, &self.speaker, voice_frames);
+            }
+            enc.copy_buffer_to_buffer(
+                &self.speaker_output,
+                0,
+                &self.prefix,
+                (d * 4) as u64,
+                (voice_frames * d * 4) as u64,
+            );
+        }
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            for op in &self.step_ops[1..self.transformer_end] {
+                self.prefill_op(&mut pass, op, rows);
             }
         }
+        self.queue.submit(Some(enc.finish()));
         Ok(())
     }
 
-    /// Encode ONE complete B=1 decode step (all transformer layers + flow_net + out_eos) into a single GPU submission
-    /// using pre-built BindGroups (ZERO allocations per frame!).
-    fn submit_step(&self, model: &PokkaModel, slot: usize, prev: &[f32], noise: &[f32]) {
-        let ldim = model.config.arch.ldim();
-        self.queue.write_buffer(&self.prev_buf, 0, bytemuck::cast_slice(prev));
-        self.queue.write_buffer(&self.noise_buf, 0, bytemuck::cast_slice(noise));
-        let slot_u32 = slot as u32;
-        for u_ap in &self.u_attn_params {
-            self.queue.write_buffer(u_ap, 24, bytemuck::bytes_of(&slot_u32));
-        }
-
-        let mut enc = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pokka_step") });
-        {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("pokka_step_pass"),
-                timestamp_writes: None,
-            });
-            for op in &self.step_ops {
-                pass.set_pipeline(&self.pipelines[op.pipeline_idx]);
-                pass.set_bind_group(0, &op.bind_group, &[]);
-                pass.dispatch_workgroups(op.wg_x, 1, 1);
-            }
-        }
-        let lat_bytes = (ldim * 4) as u64;
-        enc.copy_buffer_to_buffer(&self.next_lat_buf, 0, &self.readback_buf, 0, lat_bytes);
-        enc.copy_buffer_to_buffer(&self.eos_buf, 0, &self.readback_buf, lat_bytes, 4);
-        self.queue.submit(Some(enc.finish()));
+    fn prefill_op(&self, pass: &mut wgpu::ComputePass, op: &PrebuiltDispatch, rows: usize) {
+        let (pipeline, x, y) = if let Some((matrix, width)) = &op.batched {
+            (matrix, *width, (rows as u32).div_ceil(32))
+        } else {
+            (&op.pipeline, op.wg_x, rows as u32)
+        };
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &op.bind_group, &[]);
+        pass.dispatch_workgroups(x, y, 1);
     }
 
-    #[cfg(feature = "wgpu-gpu")]
-    pub fn step_blocking(
+    // Only EOS decisions cross back to the host on the GPU vocoder path.
+    // The CPU vocoder fallback also requests the latent rows.
+    async fn decode_batch(
         &self,
-        model: &PokkaModel,
         slot: usize,
-        prev: &[f32],
         noise: &[f32],
-        out_lat: &mut [f32],
-    ) -> Result<f32, String> {
-        self.submit_step(model, slot, prev, noise);
-        let slice = self.readback_buf.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |res| {
-            let _ = tx.send(res);
-        });
-        self.device.poll(wgpu::Maintain::Wait);
-        rx.recv()
-            .map_err(|e| format!("GPU map recv error: {e}"))?
-            .map_err(|e| format!("GPU map error: {e}"))?;
-        let data = slice.get_mapped_range();
-        let floats: &[f32] = bytemuck::cast_slice(&data);
-        out_lat.copy_from_slice(&floats[..out_lat.len()]);
-        let eos = floats[out_lat.len()];
-        drop(data);
-        self.readback_buf.unmap();
-        Ok(eos)
-    }
-
-    /// Async step for browser WebGPU (`wasm32`) without blocking the event loop!
-    pub async fn step_async(
-        &self,
-        model: &PokkaModel,
-        slot: usize,
-        prev: &[f32],
-        noise: &[f32],
-        out_lat: &mut [f32],
-    ) -> Result<f32, String> {
-        use std::future::Future;
-        use std::pin::Pin;
-        use std::sync::{Arc, Mutex};
-        use std::task::{Context, Poll, Waker};
-
-        struct MapState {
-            done: Option<Result<(), wgpu::BufferAsyncError>>,
-            waker: Option<Waker>,
+        dim: usize,
+        output: Option<&wgpu::Buffer>,
+    ) -> Result<Vec<f32>, String> {
+        let n = noise.len() / dim;
+        let stride = ((dim + 1) * 4) as u64;
+        let mut input = Vec::<u32>::with_capacity(n * (dim + 2));
+        for (i, row) in noise.chunks_exact(dim).enumerate() {
+            input.extend([(slot + i) as u32, 0]);
+            input.extend_from_slice(bytemuck::cast_slice(row));
         }
-        struct MapFuture(Arc<Mutex<MapState>>);
-        impl Future for MapFuture {
-            type Output = Result<(), wgpu::BufferAsyncError>;
-            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-                let mut g = self.0.lock().unwrap();
-                if let Some(res) = g.done.take() {
-                    Poll::Ready(res)
-                } else {
-                    g.waker = Some(cx.waker().clone());
-                    Poll::Pending
+        self.queue
+            .write_buffer(&self.frames, 0, bytemuck::cast_slice(&input));
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        for i in 0..n as u64 {
+            let offset = i * (stride + 4);
+            enc.copy_buffer_to_buffer(&self.frames, offset, &self.position, 0, 8);
+            enc.copy_buffer_to_buffer(&self.frames, offset + 8, &self.noise_buf, 0, stride - 4);
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                for op in &self.step_ops {
+                    pass.set_pipeline(&op.pipeline);
+                    pass.set_bind_group(0, &op.bind_group, &[]);
+                    pass.dispatch_workgroups(op.wg_x, 1, 1);
                 }
             }
-        }
-
-        self.submit_step(model, slot, prev, noise);
-        let slice = self.readback_buf.slice(..);
-        let state = Arc::new(Mutex::new(MapState {
-            done: None,
-            waker: None,
-        }));
-        let state_cb = state.clone();
-        slice.map_async(wgpu::MapMode::Read, move |res| {
-            let mut g = state_cb.lock().unwrap();
-            g.done = Some(res);
-            if let Some(w) = g.waker.take() {
-                w.wake();
+            enc.copy_buffer_to_buffer(&self.next_lat_buf, 0, &self.prev_buf, 0, stride - 4);
+            if let Some(latents) = output {
+                enc.copy_buffer_to_buffer(
+                    &self.next_lat_buf,
+                    0,
+                    latents,
+                    i * (stride - 4),
+                    stride - 4,
+                );
+                enc.copy_buffer_to_buffer(&self.eos_buf, 0, &self.readback_buf, i * 4, 4);
+            } else {
+                enc.copy_buffer_to_buffer(
+                    &self.next_lat_buf,
+                    0,
+                    &self.readback_buf,
+                    i * stride,
+                    stride - 4,
+                );
+                enc.copy_buffer_to_buffer(
+                    &self.eos_buf,
+                    0,
+                    &self.readback_buf,
+                    (i + 1) * stride - 4,
+                    4,
+                );
             }
-        });
-        #[cfg(not(target_arch = "wasm32"))]
-        self.device.poll(wgpu::Maintain::Poll);
+        }
+        self.queue.submit(Some(enc.finish()));
+        read_floats(
+            &self.device,
+            &self.readback_buf,
+            if output.is_some() { n } else { n * (dim + 1) },
+        )
+        .await
+    }
+}
 
-        MapFuture(state)
-            .await
-            .map_err(|e| format!("GPU map error: {e}"))?;
-        let data = slice.get_mapped_range();
-        let floats: &[f32] = bytemuck::cast_slice(&data);
-        out_lat.copy_from_slice(&floats[..out_lat.len()]);
-        let eos = floats[out_lat.len()];
-        drop(data);
-        self.readback_buf.unmap();
-        Ok(eos)
+async fn read_floats(
+    _device: &wgpu::Device,
+    buf: &wgpu::Buffer,
+    count: usize,
+) -> Result<Vec<f32>, String> {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll, Waker};
+
+    struct MapState {
+        done: Option<Result<(), wgpu::BufferAsyncError>>,
+        waker: Option<Waker>,
+    }
+    struct MapFuture(Arc<Mutex<MapState>>);
+    impl Future for MapFuture {
+        type Output = Result<(), wgpu::BufferAsyncError>;
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            let mut g = self.0.lock().unwrap();
+            if let Some(res) = g.done.take() {
+                Poll::Ready(res)
+            } else {
+                g.waker = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
     }
 
-    /// Full streaming synthesis using CPU prefill + single-encoder wgpu GPU decode + streaming Vocos v2!
+    let slice = buf.slice(..(count * 4) as u64);
+    let state = Arc::new(Mutex::new(MapState {
+        done: None,
+        waker: None,
+    }));
+    let state_cb = state.clone();
+    slice.map_async(wgpu::MapMode::Read, move |res| {
+        let mut g = state_cb.lock().unwrap();
+        g.done = Some(res);
+        if let Some(w) = g.waker.take() {
+            w.wake();
+        }
+    });
+    #[cfg(not(target_arch = "wasm32"))]
+    _device.poll(wgpu::Maintain::Wait);
+
+    MapFuture(state)
+        .await
+        .map_err(|e| format!("GPU map error: {e}"))?;
+    let data = slice.get_mapped_range();
+    let floats = bytemuck::cast_slice(&data).to_vec();
+    drop(data);
+    buf.unmap();
+    Ok(floats)
+}
+
+impl WgpuEngine {
     #[cfg(feature = "wgpu-gpu")]
-    pub fn stream_tokens_blocking<F>(
+    pub fn stream_tokens_blocking<F: FnMut(&[f32])>(
+        &self,
+        model: &PokkaModel,
+        token_ids: &[u32],
+        voice_latents: &[f32],
+        voice_frames: usize,
+        params: &GenParams,
+        noise_override: Option<&[f32]>,
+        on_chunk: F,
+    ) -> Result<GenStats, String> {
+        pollster::block_on(self.stream_tokens_async(
+            model,
+            token_ids,
+            voice_latents,
+            voice_frames,
+            params,
+            noise_override,
+            on_chunk,
+        ))
+    }
+
+    #[cfg(feature = "wgpu-gpu")]
+    pub fn stream_until<F: FnMut(&[f32]) -> bool>(
+        &self,
+        model: &PokkaModel,
+        token_ids: &[u32],
+        voice_latents: &[f32],
+        voice_frames: usize,
+        params: &GenParams,
+        noise_override: Option<&[f32]>,
+        on_chunk: F,
+    ) -> Result<GenStats, String> {
+        pollster::block_on(self.stream_until_async(
+            model,
+            token_ids,
+            voice_latents,
+            voice_frames,
+            params,
+            noise_override,
+            on_chunk,
+        ))
+    }
+
+    /// Decode up to eight frames per submission, honoring the smaller first
+    /// audio window. Discard speculative frames beyond EOS before vocoding.
+    pub async fn stream_tokens_async<F: FnMut(&[f32])>(
         &self,
         model: &PokkaModel,
         token_ids: &[u32],
@@ -1435,47 +1825,47 @@ impl WgpuEngine {
         params: &GenParams,
         noise_override: Option<&[f32]>,
         mut on_chunk: F,
-    ) -> Result<GenStats, String>
-    where
-        F: FnMut(&[f32]),
-    {
-        let d_model = model.config.arch.d_model;
-        let ldim = model.config.arch.ldim();
-        let p_c = 1 + voice_frames + token_ids.len();
-
-        let t_start = std::time::Instant::now();
-        let mut prefix = vec![0.0f32; p_c * d_model];
-        prefix[0..d_model].copy_from_slice(&model.bos_before_voice[..d_model]);
-        model.speaker_proj.matmul_rows(
+    ) -> Result<GenStats, String> {
+        self.stream_until_async(
+            model,
+            token_ids,
             voice_latents,
             voice_frames,
-            &mut prefix[d_model..(1 + voice_frames) * d_model],
-        );
-        for (i, &tid) in token_ids.iter().enumerate() {
-            let idx = (tid as usize).min(model.embed_rows - 1);
-            let dst = &mut prefix[(1 + voice_frames + i) * d_model..(2 + voice_frames + i) * d_model];
-            dst.copy_from_slice(&model.embed_weight[idx * d_model..(idx + 1) * d_model]);
-        }
+            params,
+            noise_override,
+            |x| {
+                on_chunk(x);
+                true
+            },
+        )
+        .await
+    }
 
-        let mut cache = KvCache::new(
-            model.config.arch.num_layers,
-            model.config.arch.num_kv_heads,
-            model.config.arch.head_dim(),
-            p_c + 16,
-        );
-        model
-            .transformer
-            .prefill(&mut prefix, p_c, &mut cache, model.config.arch.prefix_lm);
-        self.upload_prefill_kv(&cache)?;
-        let prefill_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+    async fn stream_until_async<F: FnMut(&[f32]) -> bool>(
+        &self,
+        model: &PokkaModel,
+        token_ids: &[u32],
+        voice_latents: &[f32],
+        voice_frames: usize,
+        params: &GenParams,
+        noise_override: Option<&[f32]>,
+        mut on_chunk: F,
+    ) -> Result<GenStats, String> {
+        let ldim = model.config.arch.ldim();
+        let t_start = Timer::new();
+        self.prefill(model, token_ids, voice_latents, voice_frames)?;
+        let p_c = 1 + voice_frames + token_ids.len();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.device.poll(wgpu::Maintain::Wait);
+        let prefill_ms = t_start.ms();
 
-        let mut vocos_state = model.vocos.new_state();
+        let mut vocos_state = self.vocoder.is_none().then(|| model.vocos.new_state());
+        let mut gpu_state = self.vocoder.as_ref().map(|v| (v, v.state()));
         let mut rng = SimpleRng::new(params.seed);
-        let mut prev = model.bos_emb.clone();
-        let mut noise = vec![0.0f32; ldim];
-        let mut next_lat = vec![0.0f32; ldim];
+        self.queue
+            .write_buffer(&self.prev_buf, 0, bytemuck::cast_slice(&model.bos_emb));
+        let mut noise = vec![0.; ldim * BATCH];
         let mut denorm_buf = Vec::new();
-        let mut buffered_frames = 0usize;
         let std_dev = params.temp.max(0.0).sqrt();
         let chunk_sz = params.chunk_frames.max(1);
         let prime_frames = if model.vocos.has_lookahead {
@@ -1484,101 +1874,112 @@ impl WgpuEngine {
             1
         };
 
-        let mut eos_trigger: Option<usize> = None;
-        let mut steps_done = 0usize;
-        let mut total_samples = 0usize;
-        let mut first_emitted = false;
-        let mut ttfa_ms = 0.0f64;
-        let mut decode_ms = 0.0f64;
-        let mut vocos_ms = 0.0f64;
-
-        for step in 0..params.max_steps {
-            if let Some(et) = eos_trigger {
-                if step >= et + params.steps_after_eos {
+        let mut limit = params.max_steps.min(self.kv_capacity - p_c);
+        let mut steps_done = 0;
+        let mut total_samples = 0;
+        let mut ttfa_ms = 0.;
+        let mut decode_ms = 0.;
+        let mut vocos_ms = 0.;
+        while steps_done < limit {
+            let target = if total_samples == 0 {
+                prime_frames
+            } else {
+                chunk_sz
+            };
+            let n = (limit - steps_done).min(target).min(BATCH);
+            let timer = Timer::new();
+            for (i, row) in noise[..n * ldim].chunks_exact_mut(ldim).enumerate() {
+                let offset = (steps_done + i) * ldim;
+                if let Some(src) = noise_override.and_then(|x| x.get(offset..offset + ldim)) {
+                    row.copy_from_slice(src);
+                } else {
+                    rng.fill_normal(row, std_dev);
+                }
+            }
+            let output = self.vocoder.as_ref().map(|v| &v.latents);
+            let frames = self
+                .decode_batch(p_c + steps_done, &noise[..n * ldim], ldim, output)
+                .await?;
+            let start = steps_done;
+            decode_ms += timer.ms();
+            for row in frames.chunks_exact(if output.is_some() { 1 } else { ldim + 1 }) {
+                if steps_done >= params.min_steps_before_eos
+                    && row[row.len() - 1] > params.eos_threshold
+                {
+                    limit = limit.min(steps_done + params.steps_after_eos.max(1));
+                }
+                for (i, value) in row[..row.len() - 1].iter().enumerate() {
+                    denorm_buf.push(value * model.emb_std[i] + model.emb_mean[i]);
+                }
+                steps_done += 1;
+                if steps_done == limit {
                     break;
                 }
             }
-            if p_c + step >= self.kv_capacity {
-                break;
-            }
-            if let Some(ov) = noise_override {
-                let off = step * ldim;
-                if off + ldim <= ov.len() {
-                    noise.copy_from_slice(&ov[off..off + ldim]);
-                } else {
-                    rng.fill_normal(&mut noise, std_dev);
-                }
+            let timer = Timer::new();
+            let buffered = steps_done - start;
+            let pcm = if let Some((gpu, state)) = &mut gpu_state {
+                gpu.decode(&self.device, &self.queue, buffered, state, false)
+                    .await?
             } else {
-                rng.fill_normal(&mut noise, std_dev);
-            }
-
-            let t_d = std::time::Instant::now();
-            let eos_logit = self.step_blocking(model, p_c + step, &prev, &noise, &mut next_lat)?;
-            decode_ms += t_d.elapsed().as_secs_f64() * 1000.0;
-
-            steps_done += 1;
-            prev.copy_from_slice(&next_lat);
-            if eos_trigger.is_none()
-                && step >= params.min_steps_before_eos
-                && eos_logit > params.eos_threshold
-            {
-                eos_trigger = Some(step);
-            }
-
-            for i in 0..ldim {
-                denorm_buf.push(next_lat[i] * model.emb_std[i] + model.emb_mean[i]);
-            }
-            buffered_frames += 1;
-            let want_flush = (!first_emitted && buffered_frames >= prime_frames)
-                || (first_emitted && buffered_frames >= chunk_sz);
-            if want_flush {
-                let t_v = std::time::Instant::now();
-                let pcm = model.vocos.decode_step(&denorm_buf, buffered_frames, &mut vocos_state);
-                denorm_buf.clear();
-                buffered_frames = 0;
-                vocos_ms += t_v.elapsed().as_secs_f64() * 1000.0;
-                if !pcm.is_empty() {
-                    if !first_emitted {
-                        first_emitted = true;
-                        ttfa_ms = t_start.elapsed().as_secs_f64() * 1000.0;
-                    }
-                    total_samples += pcm.len();
-                    on_chunk(&pcm);
-                }
-            }
-        }
-
-        if buffered_frames > 0 {
-            let t_v = std::time::Instant::now();
-            let pcm = model.vocos.decode_step(&denorm_buf, buffered_frames, &mut vocos_state);
-            vocos_ms += t_v.elapsed().as_secs_f64() * 1000.0;
+                model
+                    .vocos
+                    .decode_step(&denorm_buf, buffered, vocos_state.as_mut().unwrap())
+            };
+            denorm_buf.clear();
+            vocos_ms += timer.ms();
             if !pcm.is_empty() {
-                if !first_emitted {
-                    ttfa_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+                if total_samples == 0 {
+                    ttfa_ms = t_start.ms();
                 }
                 total_samples += pcm.len();
-                on_chunk(&pcm);
+                if !on_chunk(&pcm) {
+                    return Ok(GenStats {
+                        steps: steps_done,
+                        samples: total_samples,
+                        prefill_ms,
+                        ttfa_ms,
+                        total_ms: t_start.ms(),
+                        ..Default::default()
+                    });
+                }
             }
         }
-        {
-            let t_v = std::time::Instant::now();
-            let tail = model.vocos.flush(&mut vocos_state);
-            vocos_ms += t_v.elapsed().as_secs_f64() * 1000.0;
-            if !tail.is_empty() {
-                total_samples += tail.len();
-                on_chunk(&tail);
+        let timer = Timer::new();
+        let tail = if let Some((gpu, state)) = &mut gpu_state {
+            gpu.decode(&self.device, &self.queue, 0, state, true)
+                .await?
+        } else {
+            model.vocos.flush(vocos_state.as_mut().unwrap())
+        };
+        vocos_ms += timer.ms();
+        if !tail.is_empty() {
+            if total_samples == 0 {
+                ttfa_ms = t_start.ms();
             }
+            total_samples += tail.len();
+            on_chunk(&tail);
         }
-
-        let total_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+        let total_ms = t_start.ms();
         Ok(GenStats {
             steps: steps_done,
             samples: total_samples,
             prefill_ms,
             ttfa_ms,
             total_ms,
-            decode_ms_per_step: if steps_done > 0 { decode_ms / steps_done as f64 } else { 0.0 },
-            vocos_ms_per_step: if steps_done > 0 { vocos_ms / steps_done as f64 } else { 0.0 },
+            decode_ms_per_step: if steps_done > 0 {
+                decode_ms / steps_done as f64
+            } else {
+                0.0
+            },
+            vocos_ms_per_step: if steps_done > 0 {
+                vocos_ms / steps_done as f64
+            } else {
+                0.0
+            },
         })
     }
 }
+
+#[cfg(all(test, feature = "wgpu-gpu"))]
+mod tests;

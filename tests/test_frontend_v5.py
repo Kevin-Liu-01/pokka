@@ -51,11 +51,11 @@ def tok_strs(fe: PokkaV5Frontend, lang: str, text: str, **kwargs) -> list[str]:
 def test_vocab_size_and_v4_compatibility(fe: PokkaV5Frontend):
     assert fe.vocab_size == 12160
     assert fe.vocab_size % 64 == 0
-    v4_tok = Tokenizer.from_file(str(C.V4_TOKENIZER_PATH))
-    v4_vocab = v4_tok.get_vocab()
     v5_vocab = fe.tokenizer.get_vocab()
-    for token, tid in v4_vocab.items():
-        assert v5_vocab[token] == tid, f"v4 token {token!r} shifted ID"
+    if C.V4_TOKENIZER_PATH.is_file():
+        v4_vocab = Tokenizer.from_file(str(C.V4_TOKENIZER_PATH)).get_vocab()
+        for token, tid in v4_vocab.items():
+            assert v5_vocab[token] == tid, f"v4 token {token!r} shifted ID"
     assert sorted(v5_vocab.values()) == list(range(12160))
 
     inv = phonetic_token_inventory()
@@ -137,12 +137,35 @@ def test_hard_english_words_and_possessives(fe: PokkaV5Frontend):
     assert tok_strs(fe, "en", "church's", variety="en-US")[-2:] == ["<en:ɪ>", "<en:z>"]
 
 
-def test_english_heteronyms_fall_back_to_raw_bpe(fe: PokkaV5Frontend):
+def test_english_heteronyms_fall_back_to_raw_bpe(fe: PokkaV5Frontend, tmp_path: Path):
+    # 1. Legacy Pokka 1.0 bundles without `en_pos.bin.gz` MUST load cleanly with
+    # verify_pin=True and fall back to raw BPE for every heteronym.
+    legacy_assets = tmp_path / "assets"
+    legacy_assets.mkdir()
+    for p in C.V5_ASSETS_DIR.iterdir():
+        if p.is_file() and p.name != "en_pos.bin.gz":
+            shutil.copy2(p, legacy_assets / p.name)
+    tok_copy = tmp_path / C.V5_TOKENIZER_PATH.name
+    pin_copy = tmp_path / C.V5_FRONTEND_PIN_PATH.name
+    shutil.copy2(C.V5_TOKENIZER_PATH, tok_copy)
+    shutil.copy2(C.V5_FRONTEND_PIN_PATH, pin_copy)
+    legacy_fe = PokkaV5Frontend(tok_copy, pin_copy, assets_dir=legacy_assets, verify_pin=True)
+
     for hw in ("read", "lead", "live", "wind", "tear", "bow", "bass", "present", "record"):
+        for var in ("en-US", "en-GB"):
+            toks = tok_strs(legacy_fe, "en", hw, variety=var)
+            assert not any(t.startswith("<en:") for t in toks), (
+                f"Legacy bundle without en_pos must skip IPA for {hw!r} ({var}), got {toks}"
+            )
+            assert legacy_fe.tokenizer.decode(legacy_fe.encode("en", hw, variety=var)[2:]) == hw
+
+    # 2. Even with `en_pos.bin.gz` loaded, non-POS semantic/phonological/weak-strong
+    # entries must still fall back to raw BPE for Prefix-LM disambiguation.
+    for hw in ("the", "a", "row", "sewer", "have", "will", "this"):
         for var in ("en-US", "en-GB"):
             toks = tok_strs(fe, "en", hw, variety=var)
             assert not any(t.startswith("<en:") for t in toks), (
-                f"Heteronym {hw!r} ({var}) must skip IPA for Prefix-LM, got {toks}"
+                f"Non-POS entry {hw!r} ({var}) must skip IPA for Prefix-LM, got {toks}"
             )
             assert fe.tokenizer.decode(fe.encode("en", hw, variety=var)[2:]) == hw
 
@@ -195,6 +218,64 @@ def test_english_normalizer_numbers_acronyms_abbrevs(fe: PokkaV5Frontend):
     # NASA stays whole and resolves to IPA (<en:n><en:ˈ><en:æ><en:s><en:ə>), whereas FBI expands!
     nasa_toks = tok_strs(fe, "en", "NASA", variety="en-US")
     assert nasa_toks == ["<en:n>", "<en:ˈ>", "<en:æ>", "<en:s>", "<en:ə>"]
+
+    # Context-gated month/day abbreviations, ranges, and date ordinals (with false-positive guards)
+    assert normalize_text("Meeting on Mon, Oct. 15, 2026 at 3:30 PM.", "en", en_known_words=lex) == (
+        "Meeting on Monday, October fifteenth, twenty twenty-six at three thirty P M"
+    )
+    assert normalize_text("Open Mon-Fri, 9am to 5pm; Q4 is Oct–Dec.", "en", en_known_words=lex) == (
+        "Open Monday through Friday, nine A M to five P M; Q four is October through December."
+    )
+    assert normalize_text("The Sun rose while Jan Smith checked 5.9% APR.", "en", en_known_words=lex) == (
+        "The Sun rose while Jan Smith checked five point nine percent APR."
+    )
+
+
+def test_english_normalizer_unit_codes(fe: PokkaV5Frontend):
+    lex, _ = fe._get_en_dict("en-US")
+    assert normalize_text(
+        "Dr. Chen scheduled the follow-up at 3:45 PM on Oct. 14, 2026 in Suite 402B.",
+        "en",
+        en_known_words=lex,
+        variety="en-US",
+    ) == (
+        "Doctor Chen scheduled the follow-up at three forty-five P M on October fourteenth, "
+        "twenty twenty-six in Suite four oh two B."
+    )
+    assert normalize_text("Apt 12A, Room 101A, Gate 14B, Gate B14, No. 402B.", "en", en_known_words=lex) == (
+        "Apt twelve A, Room one oh one A, Gate fourteen B, Gate B fourteen, Number four oh two B."
+    )
+    assert normalize_text(
+        "Unit 7B in Building 4A, Floor 5B, Terminal 2E, Section 108C, Lot 42A, Box 19B, Flight 1204B.",
+        "en",
+        en_known_words=lex,
+    ) == (
+        "Unit seven B in Building four A, Floor five B, Terminal two E, "
+        "Section one oh eight C, Lot forty-two A, Box nineteen B, Flight twelve oh four B."
+    )
+    # Strict preservation of tech tokens, ordinals, units, parameter counts, currency/quarters
+    assert normalize_text("3D 4K 8K 5G 4G MP3 1080p 720p H264", "en", en_known_words=lex) == (
+        "three D four K eight K five G four G M P three 1080p 720p H264"
+    )
+    assert normalize_text("1st 2nd 3rd 4th 21st", "en", en_known_words=lex) == (
+        "first second third fourth twenty-first"
+    )
+    assert normalize_text(
+        "100ms 24kHz 3.5kg 50mg 10km 2GB 16MB 48GB",
+        "en",
+        en_known_words=lex,
+    ) == (
+        "one hundred milliseconds twenty-four kilohertz three point five kilograms "
+        "fifty milligrams ten kilometers two gigabytes sixteen megabytes forty-eight gigabytes"
+    )
+    assert normalize_text("a 32B parameter model at 10am and 3pm in the 2020s", "en", en_known_words=lex) == (
+        "a 32B parameter model at ten A M and three P M in the twenty twenties"
+    )
+    assert normalize_text("Q3 revenue was $1,482.50, up 37.5%.", "en", en_known_words=lex) == (
+        "Q three revenue was one thousand four hundred eighty-two dollars and fifty cents, "
+        "up thirty-seven point five percent."
+    )
+    assert normalize_text("Suite 402BC", "en", en_known_words=lex) == "Suite 402BC"
 
 
 def test_english_us_vs_gb_and_au(fe: PokkaV5Frontend):

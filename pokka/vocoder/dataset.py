@@ -45,7 +45,17 @@ def compute_language_weights(
     """Compute language sampling distribution (`balanced` for Stage 1, `studio` for Stage 2)."""
     langs = sorted(languages.keys())
     raw = np.zeros(len(langs), dtype=np.float64)
-    if profile == "studio":
+    if profile == "studio_v3":
+        studio_other = [l for l in langs if l in STUDIO_CLEAN_NON_EN]
+        rest = [l for l in langs if l != "en" and l not in STUDIO_CLEAN_NON_EN]
+        for i, l in enumerate(langs):
+            if l == "en":
+                raw[i] = 0.42
+            elif l in STUDIO_CLEAN_NON_EN:
+                raw[i] = (0.46 if rest else 0.58) / max(1, len(studio_other))
+            else:
+                raw[i] = 0.12 / max(1, len(rest))
+    elif profile == "studio":
         studio_other = [l for l in langs if l in STUDIO_CLEAN_NON_EN]
         rest = [l for l in langs if l != "en" and l not in STUDIO_CLEAN_NON_EN]
         for i, l in enumerate(langs):

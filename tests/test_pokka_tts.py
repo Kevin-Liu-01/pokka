@@ -18,13 +18,13 @@ def test_top_level_exports_and_default_frontend() -> None:
     ids = fe.encode("en", "Dr. Smith paid $1,482.50 in 2026.", variety="en-US")
     assert len(ids) > 5
     assert hasattr(pokka, "PokkaTTS")
-    assert hasattr(pokka, "load_mini_mlx_package")
+    assert hasattr(pokka, "export_bundle")
 
 
 def test_pokka_tts_from_pretrained_local_bundle() -> None:
     bundle = Path("outputs/pokka-mini-v5-12l-mlx-q4")
     if not bundle.exists():
-        pytest.skip("Local Mini 12L MLX bundle not present")
+        pytest.skip("Local Mini 12L bundle not present")
 
     tts = PokkaTTS.from_pretrained(bundle)
     voices = tts.list_voices()
@@ -45,18 +45,15 @@ def test_pokka_tts_from_pretrained_local_bundle() -> None:
     assert info["rt"] > 1.0
 
 
-def test_pokka_tts_encode_voice_with_denoise(tmp_path: Path) -> None:
+def test_pokka_tts_encode_voice() -> None:
     bundle = Path("outputs/pokka-mini-v5-12l-mlx-q4")
     ref_clip = Path("outputs/v4-benchmark-smoke/seed-references/en/prompt-wavs/common_voice_en_573135.wav")
     if not bundle.exists() or not ref_clip.exists():
         pytest.skip("Local Mini 12L bundle or sample reference clip not present")
 
-    tts = PokkaTTS.from_pretrained(bundle)
-    v_raw = tts.encode_voice(ref_clip, max_seconds=5.0, denoise=False)
-    v_den = tts.encode_voice(ref_clip, max_seconds=5.0, denoise=True)
-    assert tts._denoiser is not None
-    assert v_raw.shape == v_den.shape
-    assert v_den.ndim == 2 and v_den.shape[1] == 32
-    assert float(np.max(np.abs(np.asarray(v_raw) - np.asarray(v_den)))) > 1e-3
-    assert np.isfinite(np.asarray(v_den)).all()
-
+    tts = PokkaTTS.from_pretrained(bundle, backend="cpu")
+    v_lat = tts.encode_voice(ref_clip, max_seconds=5.0)
+    assert isinstance(v_lat, np.ndarray)
+    assert v_lat.ndim == 2 and v_lat.shape[1] == 32
+    assert v_lat.shape[0] > 10
+    assert np.isfinite(v_lat).all()

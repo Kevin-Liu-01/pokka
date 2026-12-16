@@ -117,6 +117,9 @@ class Cache:
         self.meta = json.loads((self.root / "catalog.json").read_text())
         assert self.meta["languages"] == LANGUAGES
         self.a = dict(np.load(self.root / "index.npz"))
+        self._trim_start: np.ndarray | None = None
+        self._trim_end: np.ndarray | None = None
+        self._orig_frames: np.ndarray | None = None
 
         frontend = self.meta["frontend"]
         self.lang_ids = [frontend["lang_token_ids"][lang] for lang in LANGUAGES]
@@ -145,21 +148,13 @@ class Cache:
         self.ru_lang = LANGUAGES.index("ru")
         self.arabic = LANGUAGES.index("ar")
 
-        self.en_raw = (
-            _load_shard(self.root / "v5_en_raw_tokens.safetensors", use_mmap)
-            if (self.root / "v5_en_raw_tokens.safetensors").exists()
-            else None
-        )
-        self.fr_raw = (
-            _load_shard(self.root / "v5_fr_raw_tokens.safetensors", use_mmap)
-            if (self.root / "v5_fr_raw_tokens.safetensors").exists()
-            else None
-        )
-        self.ru_raw = (
-            _load_shard(self.root / "v5_ru_unstressed_tokens.safetensors", use_mmap)
-            if (self.root / "v5_ru_unstressed_tokens.safetensors").exists()
-            else None
-        )
+        def _opt_shard(name: str):
+            p = self.root / name
+            return _load_shard(p, use_mmap) if p.exists() else None
+
+        self.en_raw = _opt_shard("v5_en_raw_tokens.safetensors")
+        self.fr_raw = _opt_shard("v5_fr_raw_tokens.safetensors")
+        self.ru_raw = _opt_shard("v5_ru_unstressed_tokens.safetensors")
 
         probs = [
             arabic_diacritic_keep_prob,
@@ -219,18 +214,7 @@ class Cache:
                 list(pool.map(_advise, self.shards))
 
         n = len(self.a["frames"])
-        assert int(self.a["frames"].max()) <= int(FRAME_BUCKETS[-1])
-        audio_bucket = np.searchsorted(FRAME_BUCKETS, self.a["frames"])
-        total_length = (
-            self.a["token_length"].astype(np.int32)
-            + self.a["voice_frames"]
-            + self.a["frames"]
-        )
-        prefix_bins = np.arange(64, 1025, 64)
-        self.bucket_stride = len(prefix_bins) + 1
-        self.bucket = audio_bucket * self.bucket_stride + np.searchsorted(
-            prefix_bins, total_length
-        )
+        self.recompute_buckets()
 
         self.weights = np.ones(n, dtype=np.float64)
         if "mosel_voxpopuli" in self.meta["sources"]:
@@ -285,11 +269,34 @@ class Cache:
         else:
             self.voices = {}
 
+    def recompute_buckets(self) -> None:
+        """Compute joint `(audio_bucket, total_seq_bin)` bucket IDs from current frame counts."""
+        frames = self.a["frames"]
+        assert int(frames.max()) <= int(FRAME_BUCKETS[-1])
+        audio_bucket = np.searchsorted(FRAME_BUCKETS, frames)
+        total_length = (
+            self.a["token_length"].astype(np.int32)
+            + self.a["voice_frames"]
+            + frames
+        )
+        prefix_bins = np.arange(64, 1025, 64)
+        self.bucket_stride = len(prefix_bins) + 1
+        self.bucket = audio_bucket * self.bucket_stride + np.searchsorted(
+            prefix_bins, total_length
+        )
+
     def audio(self, i, field):
         shard = self.shards[self.a["shard"][i]]
         j = self.a["local_idx"][i]
         lo, hi = shard[field + "_offsets"][j : j + 2]
-        return shard[field][lo:hi]
+        out = shard[field][lo:hi]
+        if field == "latent" and self._trim_start is not None:
+            ts = int(self._trim_start[i])
+            te = int(self._trim_end[i])
+            if ts or te:
+                end = len(out) - te if te else len(out)
+                return out[ts:end]
+        return out
 
     @staticmethod
     def body(table, idx):
@@ -303,24 +310,17 @@ class Cache:
         body = self.body(self.tokens, self.a["token_idx"][i])
 
         if training:
-            if lang == self.en_lang and self.en_raw is not None:
-                sr = int(self.a["en_span_idx"][i])
-                if sr >= 0:
-                    body = _mix_word_spans(
-                        body, self.en_raw, sr, self.en_word_drop, self.en_sent_drop, rng
-                    )
-            elif lang == self.fr_lang and self.fr_raw is not None:
-                sr = int(self.a["fr_span_idx"][i])
-                if sr >= 0:
-                    body = _mix_word_spans(
-                        body, self.fr_raw, sr, self.fr_word_drop, self.fr_sent_drop, rng
-                    )
-            elif lang == self.ru_lang and self.ru_raw is not None:
-                sr = int(self.a["ru_span_idx"][i])
-                if sr >= 0:
-                    body = _mix_word_spans(
-                        body, self.ru_raw, sr, self.ru_word_drop, self.ru_sent_drop, rng
-                    )
+            span_cfg = {
+                self.en_lang: (self.en_raw, "en_span_idx", self.en_word_drop, self.en_sent_drop),
+                self.fr_lang: (self.fr_raw, "fr_span_idx", self.fr_word_drop, self.fr_sent_drop),
+                self.ru_lang: (self.ru_raw, "ru_span_idx", self.ru_word_drop, self.ru_sent_drop),
+            }.get(lang)
+            if span_cfg is not None:
+                raw_table, idx_key, w_drop, s_drop = span_cfg
+                if raw_table is not None:
+                    sr = int(self.a[idx_key][i])
+                    if sr >= 0:
+                        body = _mix_word_spans(body, raw_table, sr, w_drop, s_drop, rng)
             elif lang == self.arabic:
                 ar = int(self.a["ar_vocalized_idx"][i])
                 if ar >= 0:
@@ -380,6 +380,7 @@ class Cache:
         summ = np.zeros(32, dtype=np.float64)
         sq = np.zeros(32, dtype=np.float64)
         a = self.a
+        frames_arr = self._orig_frames if self._orig_frames is not None else a["frames"]
         train = np.flatnonzero(a["split"] == 0)
         ids_by_shard = train[np.argsort(a["shard"][train], kind="stable")]
         bounds = np.searchsorted(
@@ -393,7 +394,7 @@ class Cache:
             w = self.weights[ids]
             summ += (s["sum"][j] * w[:, None]).sum(0)
             sq += (s["sumsq"][j] * w[:, None]).sum(0)
-            total += float(np.dot(w, a["frames"][ids]))
+            total += float(np.dot(w, frames_arr[ids]))
         mean = summ / total
         std = np.sqrt(np.maximum(sq / total - mean**2, 1e-8))
         mean, std = mean.astype("float32"), std.astype("float32")
@@ -401,6 +402,40 @@ class Cache:
             np.savez(tmp, mean=mean, std=std)
         os.replace(tmp.name, path)
         return mean, std
+
+
+def _select_voice_crops(
+    a_vframes: np.ndarray,
+    refs,
+    *,
+    do_crop: bool,
+    min_frames: int,
+    max_frames: int,
+    rng: np.random.Generator | None,
+    a_split: np.ndarray | None = None,
+) -> list[tuple[int, int]]:
+    crops: list[tuple[int, int]] = []
+    for r in refs:
+        ri = int(r)
+        if ri < 0:
+            crops.append((0, 0))
+            continue
+        vlen = int(a_vframes[ri])
+        can_crop = (
+            do_crop
+            and rng is not None
+            and min_frames > 0
+            and vlen > min_frames
+            and (a_split is None or a_split[ri] == 0)
+        )
+        if can_crop:
+            hi = min(max_frames, vlen)
+            clen = int(rng.integers(min_frames, hi + 1))
+            start = int(rng.integers(0, vlen - clen + 1))
+            crops.append((start, clen))
+        else:
+            crops.append((0, vlen))
+    return crops
 
 
 class Sampler(BaseSampler):
@@ -454,23 +489,14 @@ class Sampler(BaseSampler):
 
     def _pick_voice_crops(self, refs: np.ndarray) -> list[tuple[int, int]]:
         """Choose (start, length) voice crops per example; train-only U[min, min(max, full)]."""
-        a_vframes = self.c.a["voice_frames"]
-        crops: list[tuple[int, int]] = []
-        do_crop = self.split == 0 and self.voice_crop_min > 0
-        for r in refs:
-            ri = int(r)
-            if ri < 0:
-                crops.append((0, 0))
-                continue
-            vlen = int(a_vframes[ri])
-            if do_crop and vlen > self.voice_crop_min:
-                hi = min(self.voice_crop_max, vlen)
-                crop_len = int(self.clip_rng.integers(self.voice_crop_min, hi + 1))
-                start = int(self.clip_rng.integers(0, vlen - crop_len + 1))
-                crops.append((start, crop_len))
-            else:
-                crops.append((0, vlen))
-        return crops
+        return _select_voice_crops(
+            self.c.a["voice_frames"],
+            refs,
+            do_crop=self.split == 0,
+            min_frames=self.voice_crop_min,
+            max_frames=self.voice_crop_max,
+            rng=self.clip_rng,
+        )
 
     def _stitch_pair(
         self,
@@ -685,26 +711,15 @@ def collate(
     T = math.ceil((int(lengths.max()) + 1) / 16) * 16
 
     if voice_crops is None:
-        voice_crops = []
-        for r in refs:
-            ri = int(r)
-            if ri < 0:
-                voice_crops.append((0, 0))
-                continue
-            vlen = int(c.a["voice_frames"][ri])
-            if (
-                crop_voice
-                and rng is not None
-                and c.a["split"][ri] == 0
-                and voice_crop_min_frames > 0
-                and vlen > voice_crop_min_frames
-            ):
-                hi = min(voice_crop_max_frames, vlen)
-                clen = int(rng.integers(voice_crop_min_frames, hi + 1))
-                start = int(rng.integers(0, vlen - clen + 1))
-                voice_crops.append((start, clen))
-            else:
-                voice_crops.append((0, vlen))
+        voice_crops = _select_voice_crops(
+            c.a["voice_frames"],
+            refs,
+            do_crop=crop_voice,
+            min_frames=voice_crop_min_frames,
+            max_frames=voice_crop_max_frames,
+            rng=rng,
+            a_split=c.a["split"],
+        )
 
     voice_lengths = np.array([clen for _, clen in voice_crops], dtype=np.int64)
     V = max(1, math.ceil(int(voice_lengths.max()) / 8) * 8)

@@ -1,0 +1,44 @@
+model_config: training/configs/model_mini_12l_native.yaml
+start_from_pretrained: false
+model_overrides: {}
+flow:
+  type: lsd
+flow_batch_multiplier: 4
+eos_loss_weight: 0.1
+text_dropout: 0.2
+voice_dropout: 0.1
+input_latent_noise_std: 0.15
+optim:
+  type: muon
+  lr: 0.00035
+  muon_lr: 0.0085
+  weight_decay: 0.1
+  betas: [0.9, 0.95]
+  max_norm: 1.0
+  warmup_steps: 1500
+  schedule: cosine
+  lr_min_ratio: 0.05
+batch_size: 128
+grad_accum_steps: 1
+max_steps: 250000
+seed: 470
+ema_decay: 0.999
+compile: true
+run_dir: runs/rc-mini15-native-v51
+ckpt_freq: 2500
+valid_freq: 2500
+num_valid_batches: 4
+num_ckpt_keep: 3
+en_word_drop_prob: 0.15
+en_sent_drop_prob: 0.05
+fr_word_drop_prob: 0.15
+fr_sent_drop_prob: 0.05
+ru_word_drop_prob: 0.15
+ru_sent_drop_prob: 0.05
+arabic_diacritic_keep_prob: 0.80
+arabic_diacritic_strip_prob: 0.20
+arabic_diacritic_partial_prob: 0.00
+variety_tag_keep_prob: 0.70
+voice_crop_min_frames: 25
+voice_crop_max_frames: 75
+stitch_prob: 0.15

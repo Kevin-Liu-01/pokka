@@ -7,54 +7,32 @@ use crate::vocos::CausalVocos;
 use std::collections::HashMap;
 use std::path::Path;
 
-/// Simple deterministic xorshift64* + Box-Muller Gaussian PRNG (works identically on CPU & WASM).
-pub struct SimpleRng {
-    state: u64,
-    spare: Option<f32>,
+pub use crate::sampling::SimpleRng;
+
+/// Lightweight wall-clock timer (no-op on `wasm32` where `std::time::Instant` panics).
+pub(crate) struct Timer {
+    #[cfg(not(target_arch = "wasm32"))]
+    start: std::time::Instant,
 }
 
-impl SimpleRng {
-    pub fn new(seed: u64) -> Self {
+impl Timer {
+    #[inline]
+    pub fn new() -> Self {
         Self {
-            state: seed.wrapping_add(0x9E37_79B9_7F4A_7C15),
-            spare: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            start: std::time::Instant::now(),
         }
     }
 
     #[inline]
-    fn next_u64(&mut self) -> u64 {
-        let mut x = self.state;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.state = x;
-        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
-    }
-
-    #[inline]
-    fn next_f32(&mut self) -> f32 {
-        // Uniform in (0, 1]
-        let u = (self.next_u64() >> 40) as f32 / ((1u32 << 24) as f32);
-        u.max(1e-7)
-    }
-
-    pub fn fill_normal(&mut self, dst: &mut [f32], std: f32) {
-        if std == 0.0 {
-            dst.fill(0.0);
-            return;
+    pub fn ms(&self) -> f64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.start.elapsed().as_secs_f64() * 1000.0
         }
-        for v in dst.iter_mut() {
-            if let Some(s) = self.spare.take() {
-                *v = s * std;
-            } else {
-                let u1 = self.next_f32();
-                let u2 = self.next_f32();
-                let r = (-2.0 * u1.ln()).sqrt();
-                let theta = 2.0 * std::f32::consts::PI * u2;
-                let (s, c) = theta.sin_cos();
-                self.spare = Some(r * s);
-                *v = r * c * std;
-            }
+        #[cfg(target_arch = "wasm32")]
+        {
+            0.0
         }
     }
 }
@@ -218,7 +196,9 @@ impl PokkaModel {
         let st = SafeTensors::parse(bytes)?;
         let (shape, data) = st.load_f32("voice_latents")?;
         if shape.len() != 2 || shape[1] != 32 {
-            return Err(format!("Unexpected voice_latents shape for '{id}': {shape:?}"));
+            return Err(format!(
+                "Unexpected voice_latents shape for '{id}': {shape:?}"
+            ));
         }
         self.preset_voices.insert(id.to_string(), (shape[0], data));
         Ok(())
@@ -263,13 +243,38 @@ impl PokkaModel {
     where
         F: FnMut(&[f32]),
     {
+        self.stream_until(
+            token_ids,
+            voice_latents,
+            voice_frames,
+            params,
+            noise_override,
+            |pcm| {
+                on_chunk(pcm);
+                true
+            },
+        )
+    }
+
+    /// Stop decoding when a downstream consumer drops its stream.
+    pub fn stream_until<F>(
+        &self,
+        token_ids: &[u32],
+        voice_latents: &[f32],
+        voice_frames: usize,
+        params: &GenParams,
+        noise_override: Option<&[f32]>,
+        mut on_chunk: F,
+    ) -> GenStats
+    where
+        F: FnMut(&[f32]) -> bool,
+    {
         let d_model = self.config.arch.d_model;
         let cond_dim = self.config.arch.cond_dim();
         let ldim = self.config.arch.ldim();
         let p_c = 1 + voice_frames + token_ids.len();
 
-        #[cfg(not(target_arch = "wasm32"))]
-        let t_start = std::time::Instant::now();
+        let t_start = Timer::new();
 
         // Build cond_prefix = [bos_before_voice, voice @ speaker_proj.T, tok_emb]
         let mut prefix = vec![0.0f32; p_c * d_model];
@@ -281,14 +286,15 @@ impl PokkaModel {
         );
         for (i, &tid) in token_ids.iter().enumerate() {
             let idx = (tid as usize).min(self.embed_rows - 1);
-            let dst = &mut prefix[(1 + voice_frames + i) * d_model..(2 + voice_frames + i) * d_model];
+            let dst =
+                &mut prefix[(1 + voice_frames + i) * d_model..(2 + voice_frames + i) * d_model];
             dst.copy_from_slice(&self.embed_weight[idx * d_model..(idx + 1) * d_model]);
         }
 
         let init_cap = if p_c + 64 <= 256 {
             256
         } else {
-            ((p_c + 255) / 256) * 256
+            p_c.next_multiple_of(256)
         };
         let mut cache = KvCache::new(
             self.config.arch.num_layers,
@@ -299,10 +305,7 @@ impl PokkaModel {
         self.transformer
             .prefill(&mut prefix, p_c, &mut cache, self.config.arch.prefix_lm);
 
-        #[cfg(not(target_arch = "wasm32"))]
-        let prefill_ms = t_start.elapsed().as_secs_f64() * 1000.0;
-        #[cfg(target_arch = "wasm32")]
-        let prefill_ms = 0.0;
+        let prefill_ms = t_start.ms();
 
         let mut vocos_state = self.vocos.new_state();
         let mut step_sc = StepScratch::new(&self.config.arch);
@@ -342,22 +345,18 @@ impl PokkaModel {
                 }
             }
 
-            if let Some(ov) = noise_override {
-                let off = step * ldim;
-                if off + ldim <= ov.len() {
-                    noise.copy_from_slice(&ov[off..off + ldim]);
-                } else {
-                    rng.fill_normal(&mut noise, std_dev);
-                }
+            if let Some(src) = noise_override.and_then(|ov| ov.get(step * ldim..(step + 1) * ldim))
+            {
+                noise.copy_from_slice(src);
             } else {
                 rng.fill_normal(&mut noise, std_dev);
             }
 
-            #[cfg(not(target_arch = "wasm32"))]
-            let t_d = std::time::Instant::now();
+            let t_d = Timer::new();
 
             self.input_linear.matvec(&prev, &mut x_cur);
-            self.transformer.step_b1(&mut x_cur, &mut cache, &mut step_sc);
+            self.transformer
+                .step_b1(&mut x_cur, &mut cache, &mut step_sc);
             rms_norm(&x_cur, &self.out_norm, 1e-6, &mut h_norm);
             if let Some(zp) = &self.z_proj {
                 zp.matvec(&h_norm, &mut z_vec);
@@ -366,12 +365,10 @@ impl PokkaModel {
             }
             self.out_eos.matvec(&z_vec, &mut eos_out);
             let eos_logit = eos_out[0];
-            self.flow_net.step_1(&z_vec, &noise, &mut flow_sc, &mut next_lat);
+            self.flow_net
+                .step_1(&z_vec, &noise, &mut flow_sc, &mut next_lat);
 
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                decode_ms += t_d.elapsed().as_secs_f64() * 1000.0;
-            }
+            decode_ms += t_d.ms();
 
             steps_done += 1;
             prev.copy_from_slice(&next_lat);
@@ -384,78 +381,65 @@ impl PokkaModel {
             }
 
             // Denormalize and push into Vocos buffer
-            for i in 0..ldim {
-                denorm_buf.push(next_lat[i] * self.emb_std[i] + self.emb_mean[i]);
-            }
+            denorm_buf.extend(
+                next_lat
+                    .iter()
+                    .zip(&self.emb_std)
+                    .zip(&self.emb_mean)
+                    .map(|((&v, &s), &m)| v * s + m),
+            );
             buffered_frames += 1;
 
             let want_flush = (!first_emitted && buffered_frames >= prime_frames)
                 || (first_emitted && buffered_frames >= chunk_sz);
             if want_flush {
-                #[cfg(not(target_arch = "wasm32"))]
-                let t_v = std::time::Instant::now();
-
-                let pcm = self.vocos.decode_step(&denorm_buf, buffered_frames, &mut vocos_state);
+                let t_v = Timer::new();
+                let pcm = self
+                    .vocos
+                    .decode_step(&denorm_buf, buffered_frames, &mut vocos_state);
                 denorm_buf.clear();
                 buffered_frames = 0;
-
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    vocos_ms += t_v.elapsed().as_secs_f64() * 1000.0;
-                }
+                vocos_ms += t_v.ms();
 
                 if !pcm.is_empty() {
                     if !first_emitted {
                         first_emitted = true;
-                        #[cfg(not(target_arch = "wasm32"))]
-                        {
-                            ttfa_ms = t_start.elapsed().as_secs_f64() * 1000.0;
-                        }
+                        ttfa_ms = t_start.ms();
                     }
                     total_samples += pcm.len();
-                    on_chunk(&pcm);
+                    if !on_chunk(&pcm) {
+                        break;
+                    }
                 }
             }
         }
 
         // Flush leftover frames + Vocos lookahead tail
         if buffered_frames > 0 {
-            #[cfg(not(target_arch = "wasm32"))]
-            let t_v = std::time::Instant::now();
-            let pcm = self.vocos.decode_step(&denorm_buf, buffered_frames, &mut vocos_state);
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                vocos_ms += t_v.elapsed().as_secs_f64() * 1000.0;
-            }
+            let t_v = Timer::new();
+            let pcm = self
+                .vocos
+                .decode_step(&denorm_buf, buffered_frames, &mut vocos_state);
+            vocos_ms += t_v.ms();
             if !pcm.is_empty() {
                 if !first_emitted {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        ttfa_ms = t_start.elapsed().as_secs_f64() * 1000.0;
-                    }
+                    ttfa_ms = t_start.ms();
                 }
                 total_samples += pcm.len();
                 on_chunk(&pcm);
             }
         }
         {
-            #[cfg(not(target_arch = "wasm32"))]
-            let t_v = std::time::Instant::now();
+            let t_v = Timer::new();
             let tail = self.vocos.flush(&mut vocos_state);
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                vocos_ms += t_v.elapsed().as_secs_f64() * 1000.0;
-            }
+            vocos_ms += t_v.ms();
             if !tail.is_empty() {
                 total_samples += tail.len();
                 on_chunk(&tail);
             }
         }
 
-        #[cfg(not(target_arch = "wasm32"))]
-        let total_ms = t_start.elapsed().as_secs_f64() * 1000.0;
-        #[cfg(target_arch = "wasm32")]
-        let total_ms = 0.0;
+        let total_ms = t_start.ms();
 
         GenStats {
             steps: steps_done,
@@ -463,8 +447,16 @@ impl PokkaModel {
             prefill_ms,
             ttfa_ms,
             total_ms,
-            decode_ms_per_step: if steps_done > 0 { decode_ms / steps_done as f64 } else { 0.0 },
-            vocos_ms_per_step: if steps_done > 0 { vocos_ms / steps_done as f64 } else { 0.0 },
+            decode_ms_per_step: if steps_done > 0 {
+                decode_ms / steps_done as f64
+            } else {
+                0.0
+            },
+            vocos_ms_per_step: if steps_done > 0 {
+                vocos_ms / steps_done as f64
+            } else {
+                0.0
+            },
         }
     }
 
@@ -477,9 +469,16 @@ impl PokkaModel {
         noise_override: Option<&[f32]>,
     ) -> (Vec<f32>, GenStats) {
         let mut wav = Vec::new();
-        let stats = self.stream_tokens(token_ids, voice_latents, voice_frames, params, noise_override, |c| {
-            wav.extend_from_slice(c);
-        });
+        let stats = self.stream_tokens(
+            token_ids,
+            voice_latents,
+            voice_frames,
+            params,
+            noise_override,
+            |c| {
+                wav.extend_from_slice(c);
+            },
+        );
         (wav, stats)
     }
 }

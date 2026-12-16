@@ -1,5 +1,5 @@
 use crate::config::ArchConfig;
-use crate::ops::{layer_norm, layer_norm_no_affine, silu, QLinear};
+use crate::ops::{fma_slice_f32, layer_norm, layer_norm_no_affine, silu, silu_inplace, QLinear};
 use crate::safetensors::SafeTensors;
 
 pub struct FlowResBlock {
@@ -106,7 +106,10 @@ impl FlowNet {
         } else {
             let t0 = eval_time_embed(st, &format!("{p}.time_embed.0"), 0.0)?;
             let t1 = eval_time_embed(st, &format!("{p}.time_embed.1"), 1.0)?;
-            t0.iter().zip(t1.iter()).map(|(a, b)| 0.5 * (a + b)).collect()
+            t0.iter()
+                .zip(t1.iter())
+                .map(|(a, b)| 0.5 * (a + b))
+                .collect()
         };
 
         let mut fused_adaln = if st.contains(&format!("{p}.fused_adaln.weight")) {
@@ -116,7 +119,8 @@ impl FlowNet {
             let mut w_cat = Vec::with_capacity(total_out * c);
             let mut b_cat = Vec::with_capacity(total_out);
             for i in 0..depth {
-                let (_, w) = st.load_f32(&format!("{p}.res_blocks.{i}.adaLN_modulation.1.weight"))?;
+                let (_, w) =
+                    st.load_f32(&format!("{p}.res_blocks.{i}.adaLN_modulation.1.weight"))?;
                 let (_, b) = st.load_f32(&format!("{p}.res_blocks.{i}.adaLN_modulation.1.bias"))?;
                 w_cat.extend_from_slice(&w);
                 b_cat.extend_from_slice(&b);
@@ -125,7 +129,7 @@ impl FlowNet {
             let (_, fb) = st.load_f32(&format!("{p}.final_layer.adaLN_modulation.1.bias"))?;
             w_cat.extend_from_slice(&fw);
             b_cat.extend_from_slice(&fb);
-            if quantize_dense_to_q8 && c % 64 == 0 {
+            if quantize_dense_to_q8 && c.is_multiple_of(64) {
                 QLinear::from_dense_as_q8(c, total_out, &w_cat, Some(b_cat))
             } else {
                 QLinear::from_dense(c, total_out, w_cat, Some(b_cat))
@@ -133,26 +137,8 @@ impl FlowNet {
         };
 
         if quantize_dense_to_q8 {
-            if let crate::ops::LinearWeights::F32 { ref weight } = cond_embed.weights {
-                if cond_embed.in_dim % 64 == 0 {
-                    cond_embed = QLinear::from_dense_as_q8(
-                        cond_embed.in_dim,
-                        cond_embed.out_dim,
-                        weight,
-                        cond_embed.bias.clone(),
-                    );
-                }
-            }
-            if let crate::ops::LinearWeights::F32 { ref weight } = fused_adaln.weights {
-                if fused_adaln.in_dim % 64 == 0 {
-                    fused_adaln = QLinear::from_dense_as_q8(
-                        fused_adaln.in_dim,
-                        fused_adaln.out_dim,
-                        weight,
-                        fused_adaln.bias.clone(),
-                    );
-                }
-            }
+            cond_embed = cond_embed.into_q8_if_dense();
+            fused_adaln = fused_adaln.into_q8_if_dense();
         }
 
         let mut res_blocks = Vec::with_capacity(depth);
@@ -163,16 +149,8 @@ impl FlowNet {
             let mut mlp0 = QLinear::load(st, &format!("{bp}.mlp.0"), true)?;
             let mut mlp2 = QLinear::load(st, &format!("{bp}.mlp.2"), true)?;
             if quantize_dense_to_q8 {
-                if let crate::ops::LinearWeights::F32 { ref weight } = mlp0.weights {
-                    if mlp0.in_dim % 64 == 0 {
-                        mlp0 = QLinear::from_dense_as_q8(mlp0.in_dim, mlp0.out_dim, weight, mlp0.bias.clone());
-                    }
-                }
-                if let crate::ops::LinearWeights::F32 { ref weight } = mlp2.weights {
-                    if mlp2.in_dim % 64 == 0 {
-                        mlp2 = QLinear::from_dense_as_q8(mlp2.in_dim, mlp2.out_dim, weight, mlp2.bias.clone());
-                    }
-                }
+                mlp0 = mlp0.into_q8_if_dense();
+                mlp2 = mlp2.into_q8_if_dense();
             }
             res_blocks.push(FlowResBlock {
                 in_ln_w,
@@ -200,9 +178,9 @@ impl FlowNet {
         self.input_proj.matvec(noise, &mut sc.hf);
         self.cond_embed.matvec(z, &mut sc.yf);
         for i in 0..c {
-            let y = sc.yf[i] + self.t_const[i];
-            sc.yf_act[i] = silu(y);
+            sc.yf_act[i] = sc.yf[i] + self.t_const[i];
         }
+        silu_inplace(&mut sc.yf_act);
         self.fused_adaln.matvec(&sc.yf_act, &mut sc.mods);
 
         let mut off = 0;
@@ -217,13 +195,9 @@ impl FlowNet {
                 sc.u[i] = sc.u[i] * (1.0 + sc_v[i]) + sh[i];
             }
             blk.mlp0.matvec(&sc.u, &mut sc.m1);
-            for v in sc.m1.iter_mut() {
-                *v = silu(*v);
-            }
+            silu_inplace(&mut sc.m1);
             blk.mlp2.matvec(&sc.m1, &mut sc.m2);
-            for i in 0..c {
-                sc.hf[i] += gt[i] * sc.m2[i];
-            }
+            fma_slice_f32(&mut sc.hf, &sc.m2, gt);
         }
 
         let f_sh = &sc.mods[off..off + c];

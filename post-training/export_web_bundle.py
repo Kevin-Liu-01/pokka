@@ -18,21 +18,20 @@ import json
 import shutil
 from pathlib import Path
 
-import mlx.core as mx
 import numpy as np
 from safetensors import safe_open
 from safetensors.numpy import save_file
 
+from pokka.inference.export import quantize_affine
+
 
 def quantize_q8_64(w_f32: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Quantize 2D `[out, in]` F32 matrix into MLX-compatible Q8_64 `(u32, f16 scales, f16 biases)`."""
-    w = mx.array(w_f32, dtype=mx.float32)
-    wq, scales, biases = mx.quantize(w, group_size=64, bits=8)
-    mx.eval(wq, scales, biases)
+    """Quantize 2D `[out, in]` F32 matrix into Q8_64 `(u32, f16 scales, f16 biases)`."""
+    wq, scales, biases = quantize_affine(w_f32.astype(np.float32, copy=False), group_size=64, bits=8)
     return (
-        np.asarray(wq, dtype=np.uint32),
-        np.asarray(scales.astype(mx.float16), dtype=np.float16),
-        np.asarray(biases.astype(mx.float16), dtype=np.float16),
+        wq,
+        np.ascontiguousarray(scales.astype(np.float16)),
+        np.ascontiguousarray(biases.astype(np.float16)),
     )
 
 
@@ -72,25 +71,19 @@ def export_web_bundle(src_dir: Path, dst_dir: Path, keep_all_dicts: bool = False
     t0 = eval_time_embed_np(raw, f"{p}.time_embed.0", 0.0)
     t1 = eval_time_embed_np(raw, f"{p}.time_embed.1", 1.0)
     out_tensors[f"{p}.t_const"] = (0.5 * (t0 + t1)).astype(np.float32)
-    for k in list(raw.keys()):
-        if k.startswith(f"{p}.time_embed."):
-            skip_keys.add(k)
+    skip_keys.update(k for k in raw if k.startswith(f"{p}.time_embed.") or ".adaLN_modulation." in k)
 
     # 2. Pre-fuse 7-in-1 adaLN_modulation and quantize to Q8_64
-    w_list = [raw[f"{p}.res_blocks.{i}.adaLN_modulation.1.weight"].astype(np.float32) for i in range(depth)]
-    w_list.append(raw[f"{p}.final_layer.adaLN_modulation.1.weight"].astype(np.float32))
-    b_list = [raw[f"{p}.res_blocks.{i}.adaLN_modulation.1.bias"].astype(np.float32) for i in range(depth)]
-    b_list.append(raw[f"{p}.final_layer.adaLN_modulation.1.bias"].astype(np.float32))
-    w_ada = np.concatenate(w_list, axis=0)
-    b_ada = np.concatenate(b_list, axis=0)
+    ada_prefixes = [f"{p}.res_blocks.{i}.adaLN_modulation.1" for i in range(depth)] + [
+        f"{p}.final_layer.adaLN_modulation.1"
+    ]
+    w_ada = np.concatenate([raw[f"{k}.weight"].astype(np.float32) for k in ada_prefixes], axis=0)
+    b_ada = np.concatenate([raw[f"{k}.bias"].astype(np.float32) for k in ada_prefixes], axis=0)
     wq, sc, qb = quantize_q8_64(w_ada)
     out_tensors[f"{p}.fused_adaln.weight"] = wq
     out_tensors[f"{p}.fused_adaln.scales"] = sc
     out_tensors[f"{p}.fused_adaln.biases"] = qb
     out_tensors[f"{p}.fused_adaln.bias"] = b_ada.astype(np.float16)
-    for k in list(raw.keys()):
-        if ".adaLN_modulation." in k:
-            skip_keys.add(k)
 
     # 3. Quantize cond_embed and res_blocks.*.mlp.{0,2} to Q8_64
     q8_targets = [f"{p}.cond_embed"] + [
@@ -118,18 +111,37 @@ def export_web_bundle(src_dir: Path, dst_dir: Path, keep_all_dicts: bool = False
 
     save_file(out_tensors, str(dst_dir / "model.safetensors"))
 
-    # Copy config, tokenizer, voices, and dicts
+    # Copy config, tokenizer, frontend pin, voices, and dicts
     cfg["web_bundle"] = True
+    cfg["has_mimi"] = False
+    cfg.pop("mimi_encoder_only", None)
     cfg["flow_quantization"] = {"bits": 8, "group_size": 64, "fused_adaln": True}
     (dst_dir / "config.json").write_text(json.dumps(cfg, indent=2))
-    shutil.copy2(src_dir / "tokenizer-v5.json", dst_dir / "tokenizer-v5.json")
-    if (src_dir / "voices").is_dir():
-        shutil.copytree(src_dir / "voices", dst_dir / "voices", dirs_exist_ok=True)
-    if (src_dir / "assets").is_dir():
-        (dst_dir / "assets").mkdir(exist_ok=True)
-        for p_asset in (src_dir / "assets").glob("*.json.gz"):
+
+    tok_name = cfg.get("tokenizer_file", "tokenizer-v5.json")
+    shutil.copy2(src_dir / tok_name, dst_dir / tok_name)
+    pin_name = cfg.get("frontend_pin_file", "frontend-pin.json")
+    if (src_dir / pin_name).is_file():
+        shutil.copy2(src_dir / pin_name, dst_dir / pin_name)
+
+    voices_name = cfg.get("voices_dir", "voices")
+    if (src_dir / voices_name).is_dir():
+        shutil.copytree(src_dir / voices_name, dst_dir / voices_name, dirs_exist_ok=True)
+
+    assets_name = cfg.get("frontend_assets_dir", "assets")
+    src_assets = src_dir / assets_name
+    if src_assets.is_dir():
+        dst_assets = dst_dir / assets_name
+        dst_assets.mkdir(exist_ok=True)
+        for p_asset in src_assets.glob("*.json.gz"):
             if keep_all_dicts or p_asset.name in ("en_us.json.gz", "en_gb.json.gz", "fr_ipa.json.gz"):
-                shutil.copy2(p_asset, dst_dir / "assets" / p_asset.name)
+                shutil.copy2(p_asset, dst_assets / p_asset.name)
+        en_pos = src_assets / "en_pos.bin.gz"
+        if en_pos.is_file():
+            shutil.copy2(en_pos, dst_assets / en_pos.name)
+        for lic in ("LICENSES.md", "READINGS-LICENSES.txt"):
+            if (src_assets / lic).is_file():
+                shutil.copy2(src_assets / lic, dst_assets / lic)
 
     src_mb = (src_dir / "model.safetensors").stat().st_size / 1e6
     dst_mb = (dst_dir / "model.safetensors").stat().st_size / 1e6

@@ -17,7 +17,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import signal
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -44,16 +43,23 @@ from training.train_utils import build_optimizer, lr_at
 
 from pocket_tts.models.flow_lm import FlowLMModel
 from pocket_tts.models.mimi import build_mimi
-from pokka.constants import LANGUAGES, V5_ROOT, VARIETY_TO_IDX
+from pokka.constants import LANGUAGES, V5_ROOT
 from pokka.data.cache import Cache, Sampler, to_device
 from pokka.data.shards import atomic_json
 from pokka.train_lib.anneal import CLEAN_SOURCE_WEIGHTS
 from pokka.train_lib.distill_b1 import (
-    MIMI_LATENT_DIM,
     V5DistillModel,
+    _build_flow_lm,
     validate_distill,
 )
-from pokka.train_lib.pretrain import _CACHE_DROP_FIELDS, load_args
+from pokka.train_lib.pretrain import (
+    _CACHE_DROP_FIELDS,
+    check_stop_requested,
+    init_training_run,
+    load_args,
+    save_checkpoint_atomic,
+    validation_plans,
+)
 
 MINI_V5_LANGUAGES: list[str] = [
     "en",
@@ -332,20 +338,8 @@ def build_v5_mini_distill_models(
     t_cfg = load_model_config(str(teacher_model_yaml), {})
     s_cfg = load_model_config(str(student_model_yaml), {})
 
-    teacher_fl = FlowLMModel.from_pydantic_config(
-        t_cfg.flow_lm, latent_dim=MIMI_LATENT_DIM, insert_bos_before_voice=True
-    )
-    teacher_fl.speaker_proj_weight = nn.Parameter(
-        torch.zeros((t_cfg.flow_lm.transformer.d_model, MIMI_LATENT_DIM), dtype=torch.float32)
-    )
-
-    student_fl = FlowLMModel.from_pydantic_config(
-        s_cfg.flow_lm, latent_dim=MIMI_LATENT_DIM, insert_bos_before_voice=True
-    )
-    student_fl.speaker_proj_weight = nn.Parameter(
-        torch.zeros((s_cfg.flow_lm.transformer.d_model, MIMI_LATENT_DIM), dtype=torch.float32)
-    )
-
+    teacher_fl = _build_flow_lm(t_cfg)
+    student_fl = _build_flow_lm(s_cfg)
     mimi = build_mimi(s_cfg.mimi)
 
     if teacher_safetensors is not None:
@@ -457,32 +451,7 @@ def mini_validation_plans(
     pin: bool = True,
 ):
     langs = list(MINI_V5_LANGUAGES if languages is None else languages)
-    lang_set = set(langs)
-    groups = [(name, LANGUAGES.index(name), None, batches, 32) for name in langs]
-    for name in ("pt-BR", "pt-PT", "ar-MSA", "en-US", "en-GB", "en-AU"):
-        if name[:2] in lang_set:
-            groups.append((name, LANGUAGES.index(name[:2]), VARIETY_TO_IDX[name], 1, 16))
-    plans = {}
-    for i, (name, lang, variety, count, rows) in enumerate(groups):
-        local = []
-        if i % world_size == rank:
-            sampler = Sampler(
-                cache,
-                9000 + lang,
-                split=1,
-                language=lang,
-                variety=variety,
-                voice_crop_min_frames=0,
-                voice_crop_max_frames=0,
-                stitch_prob=0.0,
-            )
-            if sampler.groups:
-                for _ in range(count):
-                    for batch in sampler.prepare(rows, 32768, pin=pin)["batches"]:
-                        frames = int(batch[1].sum())
-                        local.append((batch, frames, frames + len(batch[2])))
-        plans[name] = (9000 + lang, local)
-    return plans
+    return validation_plans(cache, batches, rank, world_size, pin=pin, languages=langs, strict=False)
 
 
 def main():
@@ -537,22 +506,7 @@ def main():
 
     data_root = Path(opts.data_root)
     run = Path(opts.run)
-    if is_main:
-        run.mkdir(parents=True, exist_ok=True)
-    if world_size > 1:
-        dist.barrier()
-
-    if (run / "STOP").exists():
-        raise SystemExit("STOP exists; refusing to start")
-    if (run / "latest.pt").exists() and not opts.resume:
-        raise SystemExit("Existing checkpoint: pass --resume")
-
-    torch.set_num_threads(4)
-    torch.manual_seed(opts.seed)
-    np.random.seed(opts.seed + rank)
-    torch.backends.cuda.matmul.allow_tf32 = True
-    torch.backends.cudnn.allow_tf32 = True
-    torch.backends.cuda.enable_cudnn_sdp(False)
+    init_training_run(run, resume=opts.resume, seed=opts.seed, rank=rank, world_size=world_size)
 
     args = load_args(opts.config)
     args.model_config = opts.student_model_config
@@ -736,16 +690,7 @@ def main():
             "best": best,
             "active_seconds": active_seconds,
         }
-        dest = run / "latest.pt"
-        tmp = dest.with_suffix(".partial")
-        torch.save(payload, tmp)
-        tmp.replace(dest)
-        if is_best:
-            link = run / "best.partial"
-            link.unlink(missing_ok=True)
-            os.link(dest, link)
-            link.replace(run / "best.pt")
-        print("CHECKPOINT", step, dest, flush=True)
+        save_checkpoint_atomic(run, payload, step, is_best)
 
     log = (run / "progress.jsonl").open("a", buffering=1) if is_main else None
     plans = mini_validation_plans(cache, opts.eval_batches, rank, world_size, languages=mini_langs)
@@ -843,13 +788,11 @@ def main():
                     log.write(json.dumps({"type": "train", **r}) + "\n")
                     print("TRAIN", json.dumps(r), flush=True)
 
-            should_stop = False
-            if last_step % opts.stop_check_every == 0:
-                should_stop = stop or (run / "STOP").exists()
-                if world_size > 1:
-                    flag = torch.tensor(int(should_stop), device=device)
-                    dist.all_reduce(flag, op=dist.ReduceOp.MAX)
-                    should_stop = bool(flag.item())
+            should_stop = (
+                check_stop_requested(stop, run, device, world_size)
+                if last_step % opts.stop_check_every == 0
+                else False
+            )
 
             evaluate = last_step % opts.eval_every == 0 or last_step == opts.steps
             save = evaluate or should_stop or last_step % opts.ckpt_every == 0

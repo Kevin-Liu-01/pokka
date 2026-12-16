@@ -34,7 +34,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
         eprintln!(
-            "Usage: pokka-cli <bundle_dir> <tokens_comma_sep> [--voice en-us-f] [--q8-flow] [--out out.wav] [--noise-f32-file path] [--dump-f32 path] [--runs 3]"
+            "Usage: pokka-cli <bundle_dir> <tokens_comma_sep> [--voice en-us-f] [--gpu | --wgpu | --metal] [--q8-flow] [--out out.wav] [--noise-f32-file path] [--dump-f32 path] [--runs 3]"
         );
         std::process::exit(1);
     }
@@ -47,7 +47,7 @@ fn main() {
 
     let mut voice_id = "en-us-f".to_string();
     let mut q8_flow = false;
-    let mut use_gpu = false;
+    let mut backend = "cpu";
     let mut out_wav: Option<PathBuf> = None;
     let mut noise_file: Option<PathBuf> = None;
     let mut dump_f32: Option<PathBuf> = None;
@@ -57,15 +57,42 @@ fn main() {
     let mut i = 3;
     while i < args.len() {
         match args[i].as_str() {
-            "--voice" => { voice_id = args[i + 1].clone(); i += 2; }
-            "--q8-flow" => { q8_flow = true; i += 1; }
-            "--gpu" => { use_gpu = true; i += 1; }
-            "--out" => { out_wav = Some(PathBuf::from(&args[i + 1])); i += 2; }
-            "--noise-f32-file" => { noise_file = Some(PathBuf::from(&args[i + 1])); i += 2; }
-            "--dump-f32" => { dump_f32 = Some(PathBuf::from(&args[i + 1])); i += 2; }
-            "--runs" => { runs = args[i + 1].parse().unwrap(); i += 2; }
-            "--chunk" => { chunk_frames = args[i + 1].parse().unwrap(); i += 2; }
-            other => { eprintln!("Unknown flag: {other}"); std::process::exit(1); }
+            "--voice" => {
+                voice_id = args[i + 1].clone();
+                i += 2;
+            }
+            "--q8-flow" => {
+                q8_flow = true;
+                i += 1;
+            }
+            "--gpu" | "--wgpu" | "--metal" => {
+                backend = &args[i][2..];
+                i += 1;
+            }
+            "--out" => {
+                out_wav = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--noise-f32-file" => {
+                noise_file = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--dump-f32" => {
+                dump_f32 = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--runs" => {
+                runs = args[i + 1].parse().unwrap();
+                i += 2;
+            }
+            "--chunk" => {
+                chunk_frames = args[i + 1].parse().unwrap();
+                i += 2;
+            }
+            other => {
+                eprintln!("Unknown flag: {other}");
+                std::process::exit(1);
+            }
         }
     }
 
@@ -78,12 +105,17 @@ fn main() {
         t0.elapsed().as_secs_f64() * 1000.0
     );
 
-    let (v_frames, v_lat) = model.resolve_voice(&voice_id, None).expect("voice not found");
+    let (v_frames, v_lat) = model
+        .resolve_voice(&voice_id, None)
+        .expect("voice not found");
     let noise_vec: Option<Vec<f32>> = noise_file.map(|p| {
         let bytes = std::fs::read(p).expect("read noise file");
         bytes
-            .chunks_exact(4)
-            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(f32::from_le_bytes)
             .collect()
     });
 
@@ -93,37 +125,63 @@ fn main() {
     };
 
     #[cfg(feature = "wgpu-gpu")]
-    let gpu_engine = if use_gpu {
-        let tg = std::time::Instant::now();
+    let tg = std::time::Instant::now();
+    #[cfg(all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"))]
+    let mut metal = if matches!(backend, "gpu" | "metal") {
+        match pokka_core::MetalEngine::new(&model, 1024) {
+            Ok(engine) => {
+                eprintln!(
+                    "Initialized native Metal '{}' in {:.1} ms",
+                    engine.device_name(),
+                    tg.elapsed().as_secs_f64() * 1000.
+                );
+                backend = "metal";
+                Some(engine)
+            }
+            Err(e) if backend == "gpu" => {
+                eprintln!("Native Metal unavailable ({e}), falling back to wgpu");
+                None
+            }
+            Err(e) => panic!("Metal initialization failed: {e}"),
+        }
+    } else {
+        None
+    };
+    #[cfg(feature = "wgpu-gpu")]
+    let gpu = if matches!(backend, "gpu" | "wgpu") {
         let eng = pokka_core::WgpuEngine::new_blocking(&model, 1024).expect("wgpu init failed");
         eprintln!(
-            "Initialized wgpu GPU '{}' in {:.1} ms",
+            "Initialized wgpu '{}' in {:.1} ms",
             eng.adapter_name,
-            tg.elapsed().as_secs_f64() * 1000.0
+            tg.elapsed().as_secs_f64() * 1000.
         );
         Some(eng)
     } else {
         None
     };
-
     let mut last_wav = Vec::new();
     for r in 0..runs {
-        #[cfg(feature = "wgpu-gpu")]
-        let (wav, st) = if let Some(ref gpu) = gpu_engine {
-            let mut w = Vec::new();
-            let s = gpu
-                .stream_tokens_blocking(&model, &tokens, v_lat, v_frames, &params, noise_vec.as_deref(), |c| {
-                    w.extend_from_slice(c);
-                })
-                .expect("gpu synth failed");
-            (w, s)
-        } else {
-            model.synthesize_tokens(&tokens, v_lat, v_frames, &params, noise_vec.as_deref())
-        };
-        #[cfg(not(feature = "wgpu-gpu"))]
-        let (wav, st) = {
-            let _ = use_gpu;
-            model.synthesize_tokens(&tokens, v_lat, v_frames, &params, noise_vec.as_deref())
+        let mut wav = Vec::new();
+        let mut emit = |pcm: &[f32]| wav.extend_from_slice(pcm);
+        let noise = noise_vec.as_deref();
+        let st = match backend {
+            "cpu" => model.stream_tokens(&tokens, v_lat, v_frames, &params, noise, &mut emit),
+            #[cfg(all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"))]
+            "metal" => metal
+                .as_mut()
+                .unwrap()
+                .stream_tokens(&tokens, v_lat, v_frames, &params, noise, &mut emit)
+                .expect("Metal synthesis failed"),
+            #[cfg(feature = "wgpu-gpu")]
+            "gpu" | "wgpu" => gpu
+                .as_ref()
+                .unwrap()
+                .stream_tokens_blocking(&model, &tokens, v_lat, v_frames, &params, noise, &mut emit)
+                .expect("wgpu synthesis failed"),
+            _ => {
+                eprintln!("The requested backend is unavailable in this build");
+                std::process::exit(1);
+            }
         };
         let audio_s = wav.len() as f64 / 24000.0;
         let xrt = audio_s / (st.total_ms / 1000.0);

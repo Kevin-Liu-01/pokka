@@ -213,6 +213,7 @@ $("btn-load").onclick = async () => {
     const loads = [
       fetch(`${base}/assets/en_us.json.gz`).then((r) => r.ok ? r.arrayBuffer() : null).then((b) => b && engine.load_en_us_dict(new Uint8Array(b))),
       fetch(`${base}/assets/en_gb.json.gz`).then((r) => r.ok ? r.arrayBuffer() : null).then((b) => b && engine.load_en_gb_dict(new Uint8Array(b))),
+      fetch(`${base}/assets/en_pos.bin.gz`).then((r) => r.ok ? r.arrayBuffer() : null).then((b) => b && engine.load_en_pos(new Uint8Array(b))),
       fetch(`${base}/assets/fr_ipa.json.gz`).then((r) => r.ok ? r.arrayBuffer() : null).then((b) => b && engine.load_fr_dict(new Uint8Array(b))),
       ...voiceIds.map((id) =>
         fetch(`${base}/voices/presets/${id}.safetensors`)

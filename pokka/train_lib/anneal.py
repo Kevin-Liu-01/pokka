@@ -13,7 +13,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import signal
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -34,11 +33,15 @@ from training.modules.builders import build_models
 from training.train_utils import build_optimizer, lr_at
 
 from pokka.constants import LANGUAGES, V5_ROOT
-from pokka.data.cache import Cache, Sampler, to_device
+from pokka.data.cache import Cache, to_device
 from pokka.data.shards import atomic_json
 from pokka.train_lib.pretrain import (
     _CACHE_DROP_FIELDS,
+    check_stop_requested,
+    init_training_run,
     load_args,
+    save_checkpoint_atomic,
+    v52_fingerprint_parts,
     validate,
     validation_plans,
 )
@@ -84,9 +87,23 @@ def apply_clean_anneal_weights(
     min_vf_frames: int = 40,
     min_vf_penalty: float = 0.25,
     source_weights: dict[str, float] | None = None,
+    lang_source_weights: dict[str, dict[str, float]] | None = None,
+    lang_source_max_share: dict[str, dict[str, float]] | None = None,
 ) -> dict[str, dict]:
     """Reweight `cache.weights` toward clean sources & rich voice prompts while preserving language shares."""
     src_map = CLEAN_SOURCE_WEIGHTS if source_weights is None else source_weights
+    if lang_source_weights or lang_source_max_share:
+        from pokka.data.data_controls_v52 import apply_lang_source_weights_and_caps
+
+        res = apply_lang_source_weights_and_caps(
+            cache,
+            lang_source_weights=lang_source_weights,
+            lang_source_max_share=lang_source_max_share,
+            flat_source_weights=src_map,
+            min_vf_frames=min_vf_frames,
+            min_vf_penalty=min_vf_penalty,
+        )
+        return res["per_lang_summary"]
     sources = cache.meta["sources"]
     n = len(cache.a["frames"])
     w = np.ones(n, dtype=np.float64)
@@ -122,6 +139,51 @@ def apply_clean_anneal_weights(
     return report
 
 
+def apply_anneal_language_set(
+    cache: Cache,
+    language_set: str,
+    *,
+    temp_alpha: float = 0.6,
+    en_boost: float = 1.20,
+    min_vf_frames: int = 40,
+    min_vf_penalty: float = 0.25,
+) -> tuple[list[str], dict]:
+    """Apply clean-source anneal weights for all 25 languages or Shared-15 (`mini15`)."""
+    if language_set == "all25":
+        report = apply_clean_anneal_weights(
+            cache,
+            min_vf_frames=min_vf_frames,
+            min_vf_penalty=min_vf_penalty,
+        )
+        return list(LANGUAGES), report
+    if language_set != "mini15":
+        raise ValueError(
+            f"Unsupported language_set {language_set!r}; expected 'all25' or 'mini15'"
+        )
+
+    from pokka.train_lib.distill_mini import (
+        MINI_V5_LANGUAGES,
+        apply_mini_v5_language_filter,
+    )
+
+    share_map = apply_mini_v5_language_filter(
+        cache,
+        languages=MINI_V5_LANGUAGES,
+        temp_alpha=temp_alpha,
+        en_boost=en_boost,
+        min_vf_frames=min_vf_frames,
+        min_vf_penalty=min_vf_penalty,
+    )
+    train = cache.a["split"] == 0
+    full_shares = np.zeros(len(LANGUAGES), dtype=np.float64)
+    for lang in MINI_V5_LANGUAGES:
+        v5_idx = LANGUAGES.index(lang)
+        m = (cache.a["language"] == v5_idx) & train
+        full_shares[v5_idx] = float(np.sum(cache.weights[m] * cache.a["frames"][m]))
+    cache.shares = full_shares
+    return list(MINI_V5_LANGUAGES), {"language_set": "mini15", "shares": share_map}
+
+
 def load_warm_start_weights(
     model: torch.nn.Module,
     ema: EMA | None,
@@ -129,7 +191,19 @@ def load_warm_start_weights(
     *,
     init_from_ema: bool = True,
 ) -> int | None:
-    """Load Stage 2A `.pt` checkpoint into model + EMA (defaulting to EMA weights)."""
+    """Load Stage 2A `.pt` or `.safetensors` checkpoint into model + EMA (defaulting to EMA weights)."""
+    ckpt_path = Path(ckpt_path)
+    if ckpt_path.suffix == ".safetensors":
+        import safetensors.torch
+
+        raw = safetensors.torch.load_file(str(ckpt_path))
+        fl_state = {
+            k.removeprefix("flow_lm."): v
+            for k, v in raw.items()
+            if k.startswith("flow_lm.")
+        }
+        model.flow_lm.load_state_dict(fl_state, strict=True)
+        return None
     ck = torch.load(str(ckpt_path), map_location="cpu", weights_only=False)
     if init_from_ema and ck.get("ema") is not None:
         # EMA stores shadow dict directly or under 'shadow' depending on version
@@ -153,26 +227,42 @@ def load_warm_start_weights(
     return ck.get("step")
 
 
-def main():
-    wall_start = time.perf_counter()
+def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Stage 2B Pokka v5 Clean-Data Cosine Anneal")
     p.add_argument("--run", required=True)
-    p.add_argument("--init-from", required=True, help="Stage 2A .pt checkpoint (best.pt or latest.pt)")
+    p.add_argument(
+        "--init-from",
+        required=True,
+        help="Stage 2A .pt checkpoint (best.pt or latest.pt) or .safetensors weights",
+    )
     p.add_argument("--init-from-ema", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--config", default="training/configs/anneal.yaml")
-    p.add_argument("--data-root", default=str(V5_ROOT))
-    p.add_argument("--optimizer", choices=["muon", "adamw"], default="muon")
-    p.add_argument("--lr", type=float, default=2.5e-5)
-    p.add_argument("--muon-lr", type=float, default=6.0e-4)
-    p.add_argument("--warmup-steps", type=int, default=1000)
-    p.add_argument("--steps", type=int, default=30000)
-    p.add_argument("--eos-loss-weight", type=float, default=0.15)
-    p.add_argument("--input-latent-noise-std", type=float, default=0.10)
-    p.add_argument("--ema-decay", type=float, default=0.9985)
+    p.add_argument("--model-config", default=None)
+    p.add_argument("--data-root", default=None)
+    p.add_argument(
+        "--language-set",
+        choices=["all25", "mini15"],
+        default="all25",
+        help="Language subset for annealing ('all25' default, 'mini15' for Shared-15 Native Mini)",
+    )
+    p.add_argument("--optimizer", choices=["muon", "adamw"], default=None)
+    p.add_argument("--lr", type=float, default=None)
+    p.add_argument("--muon-lr", type=float, default=None)
+    p.add_argument("--warmup-steps", type=int, default=None)
+    p.add_argument("--steps", type=int, default=None)
+    p.add_argument("--eos-loss-weight", type=float, default=None)
+    p.add_argument("--eos-pos-weight", type=float, default=None)
+    p.add_argument("--exclude-ids", default=None)
+    from pokka.data.data_controls_v52 import add_v52_data_control_args
+
+    add_v52_data_control_args(p)
+    p.add_argument("--input-latent-noise-std", type=float, default=None)
+    p.add_argument("--stitch-prob", type=float, default=None)
+    p.add_argument("--ema-decay", type=float, default=None)
     p.add_argument("--min-vf-frames", type=int, default=40)
     p.add_argument("--min-vf-penalty", type=float, default=0.25)
     p.add_argument("--local-batch-size", type=int, default=32)
-    p.add_argument("--frame-budget", type=int, default=65536)
+    p.add_argument("--frame-budget", type=int, default=None)
     p.add_argument("--temp-alpha", type=float, default=0.6)
     p.add_argument("--urdu-share-cap", type=float, default=1.0)
     p.add_argument("--eval-every", type=int, default=1250)
@@ -184,10 +274,70 @@ def main():
     p.add_argument("--log-every", type=int, default=50)
     p.add_argument("--stop-check-every", type=int, default=20)
     p.add_argument("--load-workers", type=int, default=4)
-    p.add_argument("--seed", type=int, default=47001)
+    p.add_argument("--seed", type=int, default=None)
     p.add_argument("--no-mmap", action="store_true")
     p.add_argument("--no-compile", action="store_true")
     p.add_argument("--resume", action="store_true")
+    return p
+
+
+def resolve_anneal_args(opts: argparse.Namespace, world_size: int):
+    args = load_args(opts.config)
+    if opts.model_config:
+        args.model_config = opts.model_config
+    if opts.optimizer is not None:
+        args.optim.type = opts.optimizer
+    if opts.lr is not None:
+        args.optim.lr = opts.lr
+    if opts.muon_lr is not None:
+        args.optim.muon_lr = opts.muon_lr
+    if opts.warmup_steps is not None:
+        args.optim.warmup_steps = opts.warmup_steps
+    if opts.eos_loss_weight is not None:
+        args.eos_loss_weight = opts.eos_loss_weight
+    if opts.eos_pos_weight is not None:
+        args.eos_pos_weight = opts.eos_pos_weight
+    if opts.exclude_ids is not None:
+        args.exclude_ids = opts.exclude_ids or None
+    from pokka.data.data_controls_v52 import resolve_v52_data_control_args
+
+    resolve_v52_data_control_args(opts, args)
+    if args.eos_pos_weight <= 0:
+        raise ValueError(f"eos_pos_weight must be > 0, got {args.eos_pos_weight}")
+    if opts.input_latent_noise_std is not None:
+        args.input_latent_noise_std = opts.input_latent_noise_std
+    if opts.stitch_prob is not None:
+        args.stitch_prob = opts.stitch_prob
+    if opts.ema_decay is not None:
+        args.ema_decay = opts.ema_decay
+    if opts.steps is not None:
+        args.max_steps = opts.steps
+    if opts.seed is not None:
+        args.seed = opts.seed
+    args.batch_size = opts.local_batch_size * world_size
+
+    opts.data_root = opts.data_root or args.data_root or str(V5_ROOT)
+    args.data_root = opts.data_root
+    opts.frame_budget = opts.frame_budget if opts.frame_budget is not None else (args.frame_budget or 65536)
+    args.frame_budget = opts.frame_budget
+    opts.optimizer = args.optim.type
+    opts.lr = args.optim.lr
+    opts.muon_lr = args.optim.muon_lr
+    opts.warmup_steps = args.optim.warmup_steps
+    opts.eos_loss_weight = args.eos_loss_weight
+    opts.eos_pos_weight = args.eos_pos_weight
+    opts.exclude_ids = args.exclude_ids
+    opts.input_latent_noise_std = args.input_latent_noise_std
+    opts.stitch_prob = args.stitch_prob
+    opts.ema_decay = args.ema_decay
+    opts.steps = args.max_steps
+    opts.seed = args.seed
+    return args
+
+
+def main():
+    wall_start = time.perf_counter()
+    p = build_arg_parser()
     opts = p.parse_args()
 
     device = init_distributed()
@@ -195,36 +345,11 @@ def main():
     world_size = get_world_size()
     is_main = rank == 0
 
+    args = resolve_anneal_args(opts, world_size)
+
     data_root = Path(opts.data_root)
     run = Path(opts.run)
-    if is_main:
-        run.mkdir(parents=True, exist_ok=True)
-    if world_size > 1:
-        dist.barrier()
-
-    if (run / "STOP").exists():
-        raise SystemExit("STOP exists; refusing to start")
-    if (run / "latest.pt").exists() and not opts.resume:
-        raise SystemExit("Existing checkpoint: pass --resume")
-
-    torch.set_num_threads(4)
-    torch.manual_seed(opts.seed)
-    np.random.seed(opts.seed + rank)
-    torch.backends.cuda.matmul.allow_tf32 = True
-    torch.backends.cudnn.allow_tf32 = True
-    torch.backends.cuda.enable_cudnn_sdp(False)
-
-    args = load_args(opts.config)
-    args.optim.type = opts.optimizer
-    args.optim.lr = opts.lr
-    args.optim.muon_lr = opts.muon_lr
-    args.optim.warmup_steps = opts.warmup_steps
-    args.eos_loss_weight = opts.eos_loss_weight
-    args.input_latent_noise_std = opts.input_latent_noise_std
-    args.ema_decay = opts.ema_decay
-    args.max_steps = opts.steps
-    args.seed = opts.seed
-    args.batch_size = opts.local_batch_size * world_size
+    init_training_run(run, resume=opts.resume, seed=opts.seed, rank=rank, world_size=world_size)
 
     cache = Cache(
         data_root,
@@ -236,29 +361,55 @@ def main():
         urdu_share_cap=opts.urdu_share_cap,
         **{k: getattr(args, k) for k in _CACHE_DROP_FIELDS},
     )
-    mix_report = apply_clean_anneal_weights(
+    active_languages, mix_report = apply_anneal_language_set(
         cache,
+        opts.language_set,
+        temp_alpha=opts.temp_alpha,
         min_vf_frames=opts.min_vf_frames,
         min_vf_penalty=opts.min_vf_penalty,
     )
-    sampler = Sampler(
+    from pokka.data.data_controls_v52 import (
+        apply_v52_cache_controls,
+        build_v52_train_sampler,
+    )
+
+    use_v52_source_pass = bool(args.lang_source_weights or args.lang_source_max_share)
+    v52_controls = apply_v52_cache_controls(
         cache,
-        opts.seed,
+        args,
+        active_languages=active_languages,
+        is_main=is_main,
+        flat_source_weights=CLEAN_SOURCE_WEIGHTS if use_v52_source_pass else None,
+        min_vf_frames=opts.min_vf_frames,
+        min_vf_penalty=opts.min_vf_penalty,
+        log_prefix="ANNEAL",
+    )
+    if v52_controls["source_report"] is not None:
+        mix_report = v52_controls["source_report"]["per_lang_summary"]
+    excluded_ids = v52_controls["excluded_ids"]
+    sampler = build_v52_train_sampler(
+        cache,
+        seed=opts.seed,
         rank=rank,
+        args=args,
+        controls=v52_controls,
         text_dropout=args.text_dropout,
         voice_dropout=args.voice_dropout,
-        voice_crop_min_frames=args.voice_crop_min_frames,
-        voice_crop_max_frames=args.voice_crop_max_frames,
-        stitch_prob=args.stitch_prob,
     )
+    if opts.language_set == "mini15":
+        from pokka.train_lib.distill_mini import prune_zero_weight_groups
+
+        prune_zero_weight_groups(sampler)
     model, mimi, _ = build_models(args)
     model.to(device).train()
 
     optimizer = build_optimizer(model, args, device, rank)
     ema = EMA(model, args.ema_decay) if is_main else None
 
+    fp_parts = v52_fingerprint_parts(args, opts.language_set, include_eos_pos_weight=True)
+    fp_suffix = (":" + ":".join(fp_parts)) if fp_parts else ""
     fingerprint = hashlib.sha256(
-        f"v5anneal:{opts.init_from}:{opts.init_from_ema}:{opts.min_vf_penalty}".encode()
+        f"v5anneal:{opts.init_from}:{opts.init_from_ema}:{opts.min_vf_penalty}{fp_suffix}".encode()
     ).hexdigest()
 
     start = 0
@@ -306,7 +457,7 @@ def main():
             find_unused_parameters=False,
         )
 
-    if not opts.no_compile:
+    if args.compile and not opts.no_compile:
         torch._dynamo.config.cache_size_limit = 32
         layer_compile_opts = {
             "max_autotune": True,
@@ -321,13 +472,35 @@ def main():
             "options": vars(opts),
             "world_size": world_size,
             "global_batch_size": opts.local_batch_size * world_size,
+            "language_set": opts.language_set,
+            "active_languages": active_languages,
             "eos_loss_weight": args.eos_loss_weight,
+            "eos_pos_weight": args.eos_pos_weight,
+            "exclude_ids": args.exclude_ids,
+            "excluded_count": len(excluded_ids),
+            "reference_blocklist": args.reference_blocklist,
+            "blocked_refs_count": len(v52_controls["blocked_refs"]),
+            "reference_masks": args.reference_masks,
+            "voice_masks_count": len(v52_controls["voice_masks"]),
+            "target_trim_path": args.target_trim_path,
+            "target_trim_report": v52_controls["trim_report"],
+            "lang_source_weights": args.lang_source_weights,
+            "lang_source_max_share": args.lang_source_max_share,
+            "clip_quality_path": args.clip_quality_path,
+            "clip_quality_strength": args.clip_quality_strength,
+            "clip_quality_report": v52_controls["quality_report"],
             "input_latent_noise_std": args.input_latent_noise_std,
+            "stitch_prob": args.stitch_prob,
+            "text_dropout": args.text_dropout,
+            "voice_dropout": args.voice_dropout,
             "tokenizer": cache.meta.get("frontend", {}),
             "mix_report": mix_report,
         }
         atomic_json(run / "anneal-config.json", anneal_cfg)
         atomic_json(run / "config.json", anneal_cfg)
+
+    # Sampler already applies configured CFG dropout masks; avoid double-dropping inside conditioner.
+    args.text_dropout = args.voice_dropout = 0.0
 
     stop = False
 
@@ -360,19 +533,12 @@ def main():
             "seen_frames": seen_frames,
             "seen_examples": seen_examples,
         }
-        dest = run / "latest.pt"
-        tmp = dest.with_suffix(".partial")
-        torch.save(payload, tmp)
-        tmp.replace(dest)
-        if is_best:
-            link = run / "best.partial"
-            link.unlink(missing_ok=True)
-            os.link(dest, link)
-            link.replace(run / "best.pt")
-        print("CHECKPOINT", step, dest, flush=True)
+        save_checkpoint_atomic(run, payload, step, is_best)
 
     log = (run / "progress.jsonl").open("a", buffering=1) if is_main else None
-    plans = validation_plans(cache, opts.eval_batches, rank, world_size)
+    plans = validation_plans(
+        cache, opts.eval_batches, rank, world_size, languages=active_languages
+    )
     pool = ThreadPoolExecutor(max_workers=1)
     future = pool.submit(sampler.prepare, opts.local_batch_size, opts.frame_budget)
     last_step = start
@@ -380,12 +546,14 @@ def main():
     if is_main and opts.sample_every:
         from pokka.train_lib.samples import SampleManager
 
-        samples = SampleManager(run, model, mimi, ema, data_root)
+        samples = SampleManager(
+            run, model, mimi, ema, data_root, languages=active_languages
+        )
 
     # Initial step-0 baseline validation
     if start == 0:
         val0 = validate(model, plans, device, world_size)
-        score0 = float(np.mean([val0[l]["loss"] for l in LANGUAGES]))
+        score0 = float(np.mean([val0[l]["loss"] for l in active_languages]))
         if is_main:
             print(f"VALIDATION 0 macro={score0:.5f} en={val0['en']['loss']:.5f}", flush=True)
 
@@ -457,13 +625,11 @@ def main():
                     log.write(json.dumps({"type": "train", **r}) + "\n")
                     print("TRAIN", json.dumps(r), flush=True)
 
-            should_stop = False
-            if last_step % opts.stop_check_every == 0:
-                should_stop = stop or (run / "STOP").exists()
-                if world_size > 1:
-                    flag = torch.tensor(int(should_stop), device=device)
-                    dist.all_reduce(flag, op=dist.ReduceOp.MAX)
-                    should_stop = bool(flag.item())
+            should_stop = (
+                check_stop_requested(stop, run, device, world_size)
+                if last_step % opts.stop_check_every == 0
+                else False
+            )
 
             evaluate = last_step % opts.eval_every == 0 or last_step == opts.steps
             save = evaluate or should_stop or last_step % opts.ckpt_every == 0
@@ -471,7 +637,7 @@ def main():
             score = float("inf")
             if evaluate:
                 val = validate(model, plans, device, world_size)
-                score = float(np.mean([val[l]["loss"] for l in LANGUAGES]))
+                score = float(np.mean([val[l]["loss"] for l in active_languages]))
                 if is_main:
                     assert log is not None
                     log.write(

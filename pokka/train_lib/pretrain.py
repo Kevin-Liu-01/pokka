@@ -14,8 +14,9 @@ import json
 import os
 import signal
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -67,16 +68,214 @@ class V5Args(TrainArgs):
     voice_crop_max_frames: int = 75
     stitch_prob: float = 0.15
     prefix_lm_seq_align: int = 16
+    exclude_ids: str | list[str] | None = None
+    voice_lead_prob: float = 0.0
+    voice_lead_max_frames: int = 8
+    reference_blocklist: str | None = None
+    reference_masks: str | None = None
+    target_trim_path: str | None = None
+    target_trim_min_frames: int = 12
+    lang_source_weights: dict[str, dict[str, float]] = field(default_factory=dict)
+    lang_source_max_share: dict[str, dict[str, float]] = field(default_factory=dict)
+    clip_quality_path: str | None = None
+    clip_quality_strength: float = 0.0
+    clip_quality_min_mult: float = 0.25
+    clip_quality_max_mult: float = 2.0
+    data_root: str | None = None
+    frame_budget: int | None = None
 
 
 def load_args(path):
     return _from_dict(V5Args, yaml.safe_load(Path(path).read_text()))
 
 
-def validation_plans(cache, batches, rank, world_size, pin=True):
-    groups = [(name, lang, None, batches, 32) for lang, name in enumerate(LANGUAGES)]
+@torch.no_grad()
+def encode_voice_lead_silence(
+    mimi, max_frames: int, device: torch.device
+) -> torch.Tensor:
+    """Encode `max_frames` of zero-waveform silence through Mimi for voice lead-in augmentation."""
+    if max_frames < 1:
+        raise ValueError(f"voice_lead_max_frames must be >= 1, got {max_frames}")
+    was_training = mimi.training
+    mimi.eval()
+    try:
+        mimi_dev = next(mimi.parameters()).device
+        wav = torch.zeros(
+            1, 1, max_frames * mimi.frame_size, device=mimi_dev, dtype=torch.float32
+        )
+        silence = mimi.encode_to_latent(wav)[0]
+    finally:
+        mimi.train(was_training)
+    if silence.shape != (max_frames, 32) or not torch.isfinite(silence).all():
+        raise ValueError(
+            f"Invalid Mimi silence encoding: shape={tuple(silence.shape)}"
+        )
+    return silence.detach().to(device=device, dtype=torch.float32)
+
+
+def apply_voice_lead_in(
+    voice: torch.Tensor,
+    counts: torch.Tensor,
+    silence: torch.Tensor | None,
+    *,
+    prob: float,
+    max_frames: int,
+    generator: torch.Generator | None = None,
+    training: bool = True,
+) -> torch.Tensor:
+    """Shift a fraction of training voice prompts by 1..max_frames of Mimi silence (preserving >=20 real frames)."""
+    if not training or prob <= 0.0 or max_frames <= 0 or silence is None:
+        return voice
+    from pokka.train_lib.reliability_v51 import add_lead
+
+    bsz = voice.size(0)
+    active = torch.rand((bsz,), generator=generator) < prob
+    if not active.any():
+        return voice
+    widths = torch.randint(1, max_frames + 1, (bsz,), generator=generator)
+    widths = torch.where(active, widths, torch.zeros_like(widths))
+    widths = widths.to(device=counts.device, dtype=counts.dtype)
+    quiet = silence.to(device=voice.device, dtype=voice.dtype)
+    return add_lead(voice, counts, quiet, widths)
+
+
+def apply_pretrain_language_set(
+    cache: Cache,
+    language_set: str,
+    *,
+    temp_alpha: float = 0.6,
+    en_boost: float = 1.20,
+) -> list[str]:
+    """Optionally restrict a pretrain `Cache` to Shared-15 (`mini15`) without clean-source downweighting."""
+    if language_set == "all25":
+        return list(LANGUAGES)
+    if language_set != "mini15":
+        raise ValueError(
+            f"Unsupported language_set {language_set!r}; expected 'all25' or 'mini15'"
+        )
+
+    from pokka.train_lib.distill_mini import MINI_V5_LANGUAGES, compute_mini_v5_shares
+
+    langs = list(MINI_V5_LANGUAGES)
+    lang_indices = [LANGUAGES.index(lang) for lang in langs]
+    lang_mask = np.isin(cache.a["language"], lang_indices)
+
+    w = np.zeros(len(cache.a["frames"]), dtype=np.float64)
+    w[lang_mask] = 1.0
+    if "mosel_voxpopuli" in cache.meta["sources"]:
+        w[
+            cache.a["source"] == cache.meta["sources"].index("mosel_voxpopuli")
+        ] *= 0.5
+
+    train = (cache.a["split"] == 0) & lang_mask
+    hours_by_lang = {
+        lang_name: float(cache.a["frames"][(cache.a["language"] == v5_idx) & train].sum())
+        / 45000.0
+        for lang_name, v5_idx in zip(langs, lang_indices, strict=True)
+    }
+    shares = compute_mini_v5_shares(
+        hours_by_lang, languages=langs, alpha=temp_alpha, en_boost=en_boost
+    )
+    assert abs(sum(shares) - 1.0) < 1e-9
+
+    full_shares = np.zeros(len(LANGUAGES), dtype=np.float64)
+    for share, v5_idx, lang_name in zip(shares, lang_indices, langs, strict=True):
+        m = (cache.a["language"] == v5_idx) & train
+        denom = float(np.sum(w[m] * cache.a["frames"][m]))
+        assert denom > 0, f"No training frames for Mini language {lang_name}"
+        w[cache.a["language"] == v5_idx] *= share / denom
+        full_shares[v5_idx] = share
+
+    cache.weights = w
+    cache.shares = full_shares
+    return langs
+
+
+def init_training_run(
+    run: Path, *, resume: bool, seed: int, rank: int, world_size: int
+) -> None:
+    """Create run directory, enforce STOP/resume guards, and configure deterministic CUDA settings."""
+    if rank == 0:
+        run.mkdir(parents=True, exist_ok=True)
+    if world_size > 1:
+        dist.barrier()
+
+    if (run / "STOP").exists():
+        raise SystemExit("STOP exists; refusing to start")
+    if (run / "latest.pt").exists() and not resume:
+        raise SystemExit("Existing checkpoint: pass --resume")
+
+    torch.set_num_threads(4)
+    torch.manual_seed(seed)
+    np.random.seed(seed + rank)
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cudnn.allow_tf32 = True
+    # Keep cuDNN SDPA disabled: upstream notes bf16 backward NaNs at larger shapes.
+    torch.backends.cuda.enable_cudnn_sdp(False)
+
+
+def save_checkpoint_atomic(
+    run: Path, payload: dict, step: int, is_best: bool = False
+) -> None:
+    """Atomically write `latest.pt` and optionally hardlink `best.pt`."""
+    dest = run / "latest.pt"
+    tmp = dest.with_suffix(".partial")
+    torch.save(payload, tmp)
+    tmp.replace(dest)
+    if is_best:
+        link = run / "best.partial"
+        link.unlink(missing_ok=True)
+        os.link(dest, link)
+        link.replace(run / "best.pt")
+    print("CHECKPOINT", step, dest, flush=True)
+
+
+def check_stop_requested(
+    stop_flag: bool, run: Path, device: torch.device, world_size: int
+) -> bool:
+    """Check signal/file stop request and synchronize decision across DDP ranks."""
+    should_stop = stop_flag or (run / "STOP").exists()
+    if world_size > 1:
+        flag = torch.tensor(int(should_stop), device=device)
+        dist.all_reduce(flag, op=dist.ReduceOp.MAX)
+        should_stop = bool(flag.item())
+    return should_stop
+
+
+def v52_fingerprint_parts(
+    args, language_set: str = "all25", *, include_eos_pos_weight: bool = False
+) -> list[str]:
+    """Collect active v5.2 data-control suffixes for checkpoint resume fingerprinting."""
+    parts: list[str] = []
+    if language_set != "all25":
+        parts.append(language_set)
+    if args.exclude_ids:
+        parts.append(f"excl={args.exclude_ids}")
+    if include_eos_pos_weight and args.eos_pos_weight != 1.0:
+        parts.append(f"epw={args.eos_pos_weight}")
+    if args.reference_blocklist:
+        parts.append(f"refbl={args.reference_blocklist}")
+    if args.reference_masks:
+        parts.append(f"refm={args.reference_masks}")
+    if args.target_trim_path:
+        parts.append(f"trim={args.target_trim_path}")
+    if args.clip_quality_path and args.clip_quality_strength > 0.0:
+        parts.append(f"cq={args.clip_quality_path}:{args.clip_quality_strength}")
+    return parts
+
+
+def validation_plans(
+    cache, batches, rank, world_size, pin=True, languages=None, *, strict: bool = True
+):
+    active_languages = list(LANGUAGES if languages is None else languages)
+    active_set = set(active_languages)
+    groups = [
+        (name, LANGUAGES.index(name), None, batches, 32)
+        for name in active_languages
+    ]
     for name in ("pt-BR", "pt-PT", "ar-MSA", "en-US", "en-GB", "en-AU"):
-        groups.append((name, LANGUAGES.index(name[:2]), VARIETY_TO_IDX[name], 1, 16))
+        if name[:2] in active_set:
+            groups.append((name, LANGUAGES.index(name[:2]), VARIETY_TO_IDX[name], 1, 16))
     plans = {}
     for i, (name, lang, variety, count, rows) in enumerate(groups):
         local = []
@@ -91,10 +290,11 @@ def validation_plans(cache, batches, rank, world_size, pin=True):
                 voice_crop_max_frames=0,
                 stitch_prob=0.0,
             )
-            if not sampler.groups and variety is None:
+            if not sampler.groups and strict and variety is None:
                 raise ValueError(f"Missing validation language {name}")
             if not sampler.groups:
-                print(f"VALIDATION_NO_ROWS {name}", flush=True)
+                if strict:
+                    print(f"VALIDATION_NO_ROWS {name}", flush=True)
             else:
                 for _ in range(count):
                     for batch in sampler.prepare(rows, 32768, pin=pin)["batches"]:
@@ -116,12 +316,18 @@ def validate(model, plans, device, world_size=1):
             for i, (seed, batches) in enumerate(plans.values()):
                 torch.manual_seed(seed)
                 for batch, frames, eos in batches:
+                    audio_lens_cpu = batch[1].sum(dim=1)
                     z, mask, text, voice, counts = to_device(batch, device)
                     with torch.autocast(
                         device.type, dtype=torch.bfloat16, enabled=cuda
                     ):
                         _, metrics = model(
-                            z, mask, text, voice, num_voice_prompt_frames=counts
+                            z,
+                            mask,
+                            text,
+                            voice,
+                            num_voice_prompt_frames=counts,
+                            audio_lengths_cpu=audio_lens_cpu,
                         )
                     for j, key in enumerate(keys):
                         sums[i, j] += metrics[key] * (eos if j == 1 else frames)
@@ -144,37 +350,50 @@ def validate(model, plans, device, world_size=1):
     return result
 
 
-def main():
-    wall_start = time.perf_counter()
+def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser()
     p.add_argument("--run", required=True)
     p.add_argument("--config", default="training/configs/pretrain.yaml")
-    p.add_argument("--data-root", default=str(V5_ROOT))
+    p.add_argument("--data-root", default=None)
     p.add_argument(
         "--init-from",
         default=None,
         help="Optional .pt checkpoint to warm-start model+EMA weights from (fresh optimizer/step/sampler)",
     )
-    p.add_argument("--optimizer", choices=["muon", "adamw"], default="muon")
-    p.add_argument("--lr", type=float, default=2.8e-4)
-    p.add_argument("--muon-lr", type=float, default=0.007)
-    p.add_argument("--warmup-steps", type=int, default=1500)
-    p.add_argument("--steps", type=int, default=485000)
+    p.add_argument("--optimizer", choices=["muon", "adamw"], default=None)
+    p.add_argument("--lr", type=float, default=None)
+    p.add_argument("--muon-lr", type=float, default=None)
+    p.add_argument("--warmup-steps", type=int, default=None)
+    p.add_argument("--steps", type=int, default=None)
     p.add_argument("--local-batch-size", type=int, default=32)
-    p.add_argument("--seed", type=int, default=470)
+    p.add_argument("--grad-accum-steps", type=int, default=None)
+    p.add_argument("--seed", type=int, default=None)
     p.add_argument("--smoke", action="store_true")
     p.add_argument("--resume", action="store_true")
     p.add_argument("--eval-every", type=int, default=1250)
-    p.add_argument("--frame-budget", type=int, default=65536)
+    p.add_argument("--frame-budget", type=int, default=None)
     p.add_argument("--eval-batches", type=int, default=4)
     p.add_argument("--sample-every", type=int, default=5000)
     p.add_argument("--sample-first", type=int, default=2500)
     p.add_argument("--milestone-every", type=int, default=25000)
     p.add_argument("--pt-milestone-every", type=int, default=50000)
+    p.add_argument(
+        "--milestone-steps",
+        nargs="+",
+        type=int,
+        default=None,
+        help="Optional explicit step list that always saves both checkpoint_<step>.pt and milestone_<step>.safetensors",
+    )
     p.add_argument("--load-workers", type=int, default=4)
     p.add_argument("--no-mmap", action="store_true")
     p.add_argument("--no-compile", action="store_true")
     p.add_argument("--model-config")
+    p.add_argument(
+        "--language-set",
+        choices=["all25", "mini15"],
+        default="all25",
+        help="Language subset for pretraining ('all25' default, 'mini15' for Shared-15 Native Mini)",
+    )
     p.add_argument("--temp-alpha", type=float, default=0.6)
     p.add_argument(
         "--urdu-share-cap",
@@ -182,8 +401,34 @@ def main():
         default=1.0,
         help="Maximum Urdu share with temperature sampling (1 allows its full computed share)",
     )
-    p.add_argument("--flow-batch-multiplier", type=int, default=4)
+    p.add_argument("--flow-batch-multiplier", type=int, default=None)
     p.add_argument("--distill-prob", type=float, default=0.25)
+    p.add_argument(
+        "--eos-pos-weight",
+        type=float,
+        default=None,
+        help="Positive-class BCE weight on EOS target (default 1.0 = Pokka 1.0 baseline)",
+    )
+    p.add_argument(
+        "--exclude-ids",
+        default=None,
+        help="Optional path (or comma-separated paths) to verified exclusion rows (.jsonl or .json)",
+    )
+    p.add_argument(
+        "--voice-lead-prob",
+        type=float,
+        default=None,
+        help="Training-only probability of prepending Mimi silence lead-in to voice reference (default 0.0)",
+    )
+    p.add_argument(
+        "--voice-lead-max-frames",
+        type=int,
+        default=None,
+        help="Maximum lead-in silence frames when --voice-lead-prob > 0 (default 8)",
+    )
+    from pokka.data.data_controls_v52 import add_v52_data_control_args
+
+    add_v52_data_control_args(p)
     p.add_argument("--prefix-lm-seq-align", type=int, default=16)
     p.add_argument("--rank0-ema", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--fp8", action="store_true")
@@ -195,19 +440,100 @@ def main():
     p.add_argument("--stop-check-every", type=int, default=20)
     p.add_argument("--ckpt-every", type=int, default=2500)
     p.add_argument("--log-every", type=int, default=50)
-    opts = p.parse_args()
-    if (
-        min(
-            opts.stop_check_every,
-            opts.ckpt_every,
-            opts.eval_every,
-            opts.log_every,
-            opts.flow_batch_multiplier,
+    return p
+
+
+def resolve_train_args(opts: argparse.Namespace, world_size: int) -> V5Args:
+    args = load_args(opts.config)
+    if opts.model_config:
+        args.model_config = opts.model_config
+    if opts.flow_batch_multiplier is not None:
+        args.flow_batch_multiplier = opts.flow_batch_multiplier
+    args.flow.kwargs["distill_prob"] = opts.distill_prob
+    if opts.optimizer is not None:
+        args.optim.type = opts.optimizer
+    if opts.lr is not None:
+        args.optim.lr = opts.lr
+    if opts.muon_lr is not None:
+        args.optim.muon_lr = opts.muon_lr
+    if opts.warmup_steps is not None:
+        args.optim.warmup_steps = opts.warmup_steps
+    if opts.seed is not None:
+        args.seed = opts.seed
+    if opts.steps is not None:
+        args.max_steps = opts.steps
+    if opts.grad_accum_steps is not None:
+        args.grad_accum_steps = opts.grad_accum_steps
+    if opts.eos_pos_weight is not None:
+        args.eos_pos_weight = opts.eos_pos_weight
+    if opts.exclude_ids is not None:
+        args.exclude_ids = opts.exclude_ids or None
+    if opts.voice_lead_prob is not None:
+        args.voice_lead_prob = opts.voice_lead_prob
+    if opts.voice_lead_max_frames is not None:
+        args.voice_lead_max_frames = opts.voice_lead_max_frames
+    from pokka.data.data_controls_v52 import resolve_v52_data_control_args
+
+    resolve_v52_data_control_args(opts, args)
+    if args.eos_pos_weight <= 0:
+        raise ValueError(f"eos_pos_weight must be > 0, got {args.eos_pos_weight}")
+    if not 0.0 <= args.voice_lead_prob <= 1.0:
+        raise ValueError(
+            f"voice_lead_prob must be in [0, 1], got {args.voice_lead_prob}"
         )
-        < 1
-        or not 0 < opts.distill_prob <= 1
+    if args.voice_lead_max_frames < 0:
+        raise ValueError(
+            f"voice_lead_max_frames must be >= 0, got {args.voice_lead_max_frames}"
+        )
+    args.batch_size = opts.local_batch_size * args.grad_accum_steps * world_size
+    args.prefix_lm_seq_align = opts.prefix_lm_seq_align
+    if opts.smoke:
+        args.optim.warmup_steps = min(50, args.max_steps)
+
+    # Sync resolved YAML/CLI values back onto opts for logging and loop consistency.
+    opts.data_root = opts.data_root or args.data_root or str(V5_ROOT)
+    args.data_root = opts.data_root
+    opts.frame_budget = opts.frame_budget if opts.frame_budget is not None else (args.frame_budget or 65536)
+    args.frame_budget = opts.frame_budget
+    opts.optimizer = args.optim.type
+    opts.lr = args.optim.lr
+    opts.muon_lr = args.optim.muon_lr
+    opts.warmup_steps = args.optim.warmup_steps
+    opts.seed = args.seed
+    opts.steps = args.max_steps
+    opts.flow_batch_multiplier = args.flow_batch_multiplier
+    opts.grad_accum_steps = args.grad_accum_steps
+    opts.eos_pos_weight = args.eos_pos_weight
+    opts.exclude_ids = args.exclude_ids
+    opts.voice_lead_prob = args.voice_lead_prob
+    opts.voice_lead_max_frames = args.voice_lead_max_frames
+    return args
+
+
+def compile_training_model(model, opts=None) -> None:
+    """Compile transformer layers and outer-compiled analytical-JVP LSD steps cleanly."""
+    # Headroom above default 8 in case rare B=1 microbatches appear alongside B>=2.
+    torch._dynamo.config.cache_size_limit = 32
+    # Autotune flex_attention (faster H100/B200 forward+backward Triton configs) while keeping
+    # GEMMs on cuBLAS ATEN (0s GEMM autotune overhead; cuBLAS beats Triton GEMM on Hopper/Blackwell).
+    layer_compile_opts = {
+        "max_autotune": True,
+        "max_autotune_gemm_backends": "ATEN",
+    }
+    for layer in model.flow_lm.transformer.layers:
+        layer.compile(dynamic=True, options=layer_compile_opts)
+    if hasattr(model.flow, "compile_fast_steps") and hasattr(
+        model.flow_lm.flow_net, "res_blocks"
     ):
-        p.error("Invalid interval, flow multiplier, or distillation probability")
+        model.flow.compile_fast_steps(model.flow_lm.flow_net)
+    else:
+        model.flow_lm.flow_net.compile(dynamic=True)
+
+
+def main():
+    wall_start = time.perf_counter()
+    p = build_arg_parser()
+    opts = p.parse_args()
 
     from training.train_utils import build_optimizer, lr_at
 
@@ -216,42 +542,25 @@ def main():
     world_size = get_world_size()
     is_main = rank == 0
 
+    args = resolve_train_args(opts, world_size)
+    if (
+        min(
+            opts.stop_check_every,
+            opts.ckpt_every,
+            opts.eval_every,
+            opts.log_every,
+            opts.flow_batch_multiplier,
+            opts.local_batch_size,
+            opts.grad_accum_steps,
+        )
+        < 1
+        or not 0 < opts.distill_prob <= 1
+    ):
+        p.error("Invalid interval, batch size, flow multiplier, or distillation probability")
+
     data_root = Path(opts.data_root)
     run = Path(opts.run)
-    if is_main:
-        run.mkdir(parents=True, exist_ok=True)
-    if world_size > 1:
-        dist.barrier()
-
-    if (run / "STOP").exists():
-        raise SystemExit("STOP exists; refusing to start")
-    if (run / "latest.pt").exists() and not opts.resume:
-        raise SystemExit("Existing checkpoint: pass --resume")
-
-    torch.set_num_threads(4)
-    torch.manual_seed(opts.seed)
-    np.random.seed(opts.seed + rank)
-    torch.backends.cuda.matmul.allow_tf32 = True
-    torch.backends.cudnn.allow_tf32 = True
-    # Keep cuDNN SDPA disabled: upstream notes bf16 backward NaNs at larger shapes.
-    torch.backends.cuda.enable_cudnn_sdp(False)
-
-    args = load_args(opts.config)
-    if opts.model_config:
-        args.model_config = opts.model_config
-    args.flow_batch_multiplier = opts.flow_batch_multiplier
-    args.flow.kwargs["distill_prob"] = opts.distill_prob
-    args.optim.type = opts.optimizer
-    args.optim.lr = opts.lr
-    args.optim.muon_lr = opts.muon_lr
-    if opts.warmup_steps is not None:
-        args.optim.warmup_steps = opts.warmup_steps
-    args.seed = opts.seed
-    args.max_steps = opts.steps
-    args.batch_size = opts.local_batch_size * world_size
-    args.prefix_lm_seq_align = opts.prefix_lm_seq_align
-    if opts.smoke:
-        args.optim.warmup_steps = min(50, opts.steps)
+    init_training_run(run, resume=opts.resume, seed=opts.seed, rank=rank, world_size=world_size)
 
     cache = Cache(
         data_root,
@@ -263,16 +572,35 @@ def main():
         urdu_share_cap=opts.urdu_share_cap,
         **{k: getattr(args, k) for k in _CACHE_DROP_FIELDS},
     )
-    sampler = Sampler(
+    active_languages = apply_pretrain_language_set(
+        cache, opts.language_set, temp_alpha=opts.temp_alpha
+    )
+    from pokka.data.data_controls_v52 import (
+        apply_v52_cache_controls,
+        build_v52_train_sampler,
+    )
+
+    v52_controls = apply_v52_cache_controls(
         cache,
-        opts.seed,
+        args,
+        active_languages=active_languages,
+        is_main=is_main,
+    )
+    excluded_ids = v52_controls["excluded_ids"]
+    sampler = build_v52_train_sampler(
+        cache,
+        seed=opts.seed,
         rank=rank,
+        args=args,
+        controls=v52_controls,
         text_dropout=args.text_dropout,
         voice_dropout=args.voice_dropout,
-        voice_crop_min_frames=args.voice_crop_min_frames,
-        voice_crop_max_frames=args.voice_crop_max_frames,
-        stitch_prob=args.stitch_prob,
     )
+    if opts.language_set == "mini15":
+        from pokka.train_lib.distill_mini import prune_zero_weight_groups
+
+        prune_zero_weight_groups(sampler)
+    effective_local_batch = opts.local_batch_size * opts.grad_accum_steps
     model, mimi, _ = build_models(args)
     if is_main:
         mean, std = cache.moments()
@@ -283,6 +611,14 @@ def main():
     model.flow_lm.emb_mean.copy_(torch.from_numpy(mean))
     model.flow_lm.emb_std.copy_(torch.from_numpy(std))
     model.to(device).train()
+
+    voice_lead_silence = None
+    voice_lead_rng = None
+    if args.voice_lead_prob > 0.0 and args.voice_lead_max_frames > 0:
+        voice_lead_silence = encode_voice_lead_silence(
+            mimi, args.voice_lead_max_frames, device
+        )
+        voice_lead_rng = torch.Generator().manual_seed(opts.seed + 47003 + rank)
 
     if opts.fp8:
         try:
@@ -355,6 +691,13 @@ def main():
         else:
             np.random.set_state(ck["numpy_rng"])
         model.flow._skip_rng.set_state(ck["loss_rng"])
+        if (
+            voice_lead_rng is not None
+            and "voice_lead_rng_rank" in ck
+            and len(ck["voice_lead_rng_rank"]) == world_size
+            and ck["voice_lead_rng_rank"][rank] is not None
+        ):
+            voice_lead_rng.set_state(ck["voice_lead_rng_rank"][rank])
         if is_main:
             print(
                 f"RESUMED from step {start} (best={best:.6f}, world_size={world_size})",
@@ -387,26 +730,20 @@ def main():
             device_ids=[device.index],
             broadcast_buffers=False,
             find_unused_parameters=False,
+            gradient_as_bucket_view=True,
+            bucket_cap_mb=64,
         )
 
-    if not opts.no_compile:
-        # Headroom above default 8 in case rare B=1 microbatches appear alongside B>=2.
-        torch._dynamo.config.cache_size_limit = 32
-        # Autotune flex_attention (2.7x faster B200 forward+backward Triton configs) while keeping
-        # GEMMs on cuBLAS ATEN (0s GEMM autotune overhead; cuBLAS beats Triton GEMM on B200).
-        layer_compile_opts = {
-            "max_autotune": True,
-            "max_autotune_gemm_backends": "ATEN",
-        }
-        for layer in model.flow_lm.transformer.layers:
-            layer.compile(dynamic=True, options=layer_compile_opts)
-        model.flow_lm.flow_net.compile(dynamic=True)
+    if args.compile and not opts.no_compile:
+        compile_training_model(model, opts)
 
     if is_main:
         config = {
             "options": vars(opts),
             "world_size": world_size,
-            "global_batch_size": opts.local_batch_size * world_size,
+            "global_batch_size": effective_local_batch * world_size,
+            "language_set": opts.language_set,
+            "active_languages": active_languages,
             "recipe_files": {
                 str(fp): fp.read_text()
                 for fp in [Path(opts.config), Path(args.model_config)]
@@ -431,8 +768,23 @@ def main():
                 "voice_crop_min_frames": args.voice_crop_min_frames,
                 "voice_crop_max_frames": args.voice_crop_max_frames,
                 "stitch_prob": args.stitch_prob,
+                "voice_lead_prob": args.voice_lead_prob,
+                "voice_lead_max_frames": args.voice_lead_max_frames,
+                "exclude_ids": args.exclude_ids,
+                "excluded_count": len(excluded_ids),
+                "reference_blocklist": args.reference_blocklist,
+                "blocked_refs_count": len(v52_controls["blocked_refs"]),
+                "reference_masks": args.reference_masks,
+                "voice_masks_count": len(v52_controls["voice_masks"]),
+                "target_trim_path": args.target_trim_path,
+                "target_trim_report": v52_controls["trim_report"],
+                "lang_source_weights": args.lang_source_weights,
+                "lang_source_max_share": args.lang_source_max_share,
+                "clip_quality_path": args.clip_quality_path,
+                "clip_quality_strength": args.clip_quality_strength,
                 **{k: getattr(args, k) for k in _CACHE_DROP_FIELDS},
             },
+            "eos_pos_weight": args.eos_pos_weight,
             "precision": "FP8 transformer linears with BF16 flex_attention"
             if opts.fp8
             else "BF16 autocast with flex_attention",
@@ -452,7 +804,10 @@ def main():
             f"MODEL_READY params={config['trainable_parameters']:,} "
             f"prefix_lm={config['architecture']['prefix_lm']} "
             f"four_norm={config['architecture']['four_norm']} "
-            f"rotary_frac={config['architecture']['rotary_dim_fraction']}",
+            f"rotary_frac={config['architecture']['rotary_dim_fraction']} "
+            f"eos_pos_weight={args.eos_pos_weight} "
+            f"voice_lead_prob={args.voice_lead_prob} "
+            f"excluded={len(excluded_ids)}",
             flush=True,
         )
 
@@ -469,12 +824,14 @@ def main():
 
     eos_weight = args.eos_loss_weight
     committed_sampler = sampler.state_dict()
+    trainable_params = [p for p in model.parameters() if p.requires_grad]
 
     def checkpoint(step: int, is_best: bool = False):
         if world_size > 1:
             rank_samplers = [None] * world_size if is_main else None
             rank_cuda_rng = [None] * world_size if is_main else None
             rank_np_rng = [None] * world_size if is_main else None
+            rank_lead_rng = [None] * world_size if is_main else None
             dist.gather_object(committed_sampler, rank_samplers, dst=0)
             dist.gather_object(
                 (torch.get_rng_state(), torch.cuda.get_rng_state(device)),
@@ -482,10 +839,18 @@ def main():
                 dst=0,
             )
             dist.gather_object(np.random.get_state(), rank_np_rng, dst=0)
+            dist.gather_object(
+                voice_lead_rng.get_state() if voice_lead_rng is not None else None,
+                rank_lead_rng,
+                dst=0,
+            )
         else:
             rank_samplers = [committed_sampler]
             rank_cuda_rng = [(torch.get_rng_state(), torch.cuda.get_rng_state(device))]
             rank_np_rng = [np.random.get_state()]
+            rank_lead_rng = [
+                voice_lead_rng.get_state() if voice_lead_rng is not None else None
+            ]
 
         if not is_main:
             return
@@ -503,6 +868,7 @@ def main():
             "numpy_rng": rank_np_rng[0],
             "numpy_rng_rank": rank_np_rng,
             "loss_rng": model.flow._skip_rng.get_state(),
+            "voice_lead_rng_rank": rank_lead_rng,
             "fingerprint": fingerprint,
             "optimizer_type": opts.optimizer,
             "best": best,
@@ -515,40 +881,39 @@ def main():
             "validation_seconds": val_seconds,
             "checkpoint_seconds": ckpt_seconds,
         }
-        dest = run / "latest.pt"
-        tmp = dest.with_suffix(".partial")
-        torch.save(payload, tmp)
-        tmp.replace(dest)
-        if is_best:
-            link = run / "best.partial"
-            link.unlink(missing_ok=True)
-            os.link(dest, link)
-            link.replace(run / "best.pt")
-        print("CHECKPOINT", step, dest, flush=True)
+        save_checkpoint_atomic(run, payload, step, is_best)
 
     log = (run / "progress.jsonl").open("a", buffering=1) if is_main else None
     plans = (
         {}
         if opts.benchmark
-        else validation_plans(cache, opts.eval_batches, rank, world_size)
+        else validation_plans(
+            cache, opts.eval_batches, rank, world_size, languages=active_languages
+        )
     )
     pool = ThreadPoolExecutor(max_workers=1)
-    future = pool.submit(sampler.prepare, opts.local_batch_size, opts.frame_budget)
+    prefetch_depth = 2
+    prefetch_q = deque(
+        pool.submit(sampler.prepare, effective_local_batch, opts.frame_budget)
+        for _ in range(prefetch_depth)
+    )
     last_step = start
     samples = None
     if is_main and opts.sample_every and not opts.benchmark:
         from pokka.train_lib.samples import SampleManager
 
-        samples = SampleManager(run, model, mimi, ema, data_root)
+        samples = SampleManager(
+            run, model, mimi, ema, data_root, languages=active_languages
+        )
 
     try:
         for step in range(start, opts.steps):
             began = time.perf_counter()
-            plan = future.result()
+            plan = prefetch_q.popleft().result()
             data_wait = time.perf_counter() - began
             committed_sampler = plan["state"]
-            future = pool.submit(
-                sampler.prepare, opts.local_batch_size, opts.frame_budget
+            prefetch_q.append(
+                pool.submit(sampler.prepare, effective_local_batch, opts.frame_budget)
             )
 
             model.flow._skip_rng.manual_seed(opts.seed * 1000003 + step)
@@ -568,7 +933,8 @@ def main():
             for mi, batch in enumerate(plan["batches"]):
                 if isinstance(wrapped, DDP):
                     wrapped.require_backward_grad_sync = mi == n_mb - 1
-                frames = int(batch[1].sum())
+                audio_lens_cpu = batch[1].sum(dim=1)
+                frames = int(audio_lens_cpu.sum())
                 examples = len(batch[2])
                 flow_weight = frames / mean_frames
                 # DDP averages gradients. Normalize each objective by its own
@@ -578,9 +944,19 @@ def main():
                     * (frames + examples)
                     / frames
                     * mean_frames
-                    / (mean_frames + opts.local_batch_size)
+                    / (mean_frames + effective_local_batch)
                 )
                 z, mask, texts, voice, counts = to_device(batch, device)
+                if voice_lead_silence is not None and args.voice_lead_prob > 0.0:
+                    voice = apply_voice_lead_in(
+                        voice,
+                        counts,
+                        voice_lead_silence,
+                        prob=args.voice_lead_prob,
+                        max_frames=args.voice_lead_max_frames,
+                        generator=voice_lead_rng,
+                        training=True,
+                    )
                 with torch.autocast("cuda", dtype=torch.bfloat16):
                     loss, _ = wrapped(
                         z,
@@ -589,6 +965,7 @@ def main():
                         voice,
                         update_stats=False,
                         num_voice_prompt_frames=counts,
+                        audio_lengths_cpu=audio_lens_cpu,
                     )
                 (loss * flow_weight).backward()
                 loss_accum = loss_accum + loss.detach() * flow_weight
@@ -606,7 +983,7 @@ def main():
 
             opt_start = time.perf_counter()
             norm = torch.nn.utils.clip_grad_norm_(
-                model.parameters(), args.optim.max_norm
+                trainable_params, args.optim.max_norm, foreach=True
             )
             optimizer.step()
             if ema is not None:
@@ -629,19 +1006,19 @@ def main():
                 plan["seq_slots"],
             )
 
-            should_stop = False
-            if last_step % opts.stop_check_every == 0:
-                should_stop = stop or (run / "STOP").exists()
-                if world_size > 1:
-                    flag = torch.tensor(int(should_stop), device=device)
-                    dist.all_reduce(flag, op=dist.ReduceOp.MAX)
-                    should_stop = bool(flag.item())
+            should_stop = (
+                check_stop_requested(stop, run, device, world_size)
+                if last_step % opts.stop_check_every == 0
+                else False
+            )
             evaluate = not opts.benchmark and (
                 last_step % opts.eval_every == 0 or last_step == opts.steps
             )
+            extra_milestone = bool(opts.milestone_steps and last_step in opts.milestone_steps)
             save = not opts.benchmark and (
                 evaluate
                 or should_stop
+                or extra_milestone
                 or last_step % opts.ckpt_every == 0
                 or (
                     opts.pt_milestone_every and last_step % opts.pt_milestone_every == 0
@@ -712,7 +1089,7 @@ def main():
                 val = validate(model, plans, device, world_size)
                 val_seconds += time.perf_counter() - t0
                 score = float(
-                    np.mean([val[name]["loss"] for name in cache.meta["languages"]])
+                    np.mean([val[name]["loss"] for name in active_languages])
                 )
                 if is_main:
                     assert log is not None
@@ -733,7 +1110,9 @@ def main():
                         "VALIDATION",
                         last_step,
                         f"macro={score:.4f}",
-                        json.dumps({l: round(val[l]["loss"], 4) for l in LANGUAGES}),
+                        json.dumps(
+                            {l: round(val[l]["loss"], 4) for l in active_languages}
+                        ),
                         flush=True,
                     )
             if save:
@@ -768,8 +1147,10 @@ def main():
             if (
                 not opts.benchmark
                 and is_main
-                and opts.pt_milestone_every > 0
-                and last_step % opts.pt_milestone_every == 0
+                and (
+                    extra_milestone
+                    or (opts.pt_milestone_every > 0 and last_step % opts.pt_milestone_every == 0)
+                )
             ):
                 milestone = run / f"checkpoint_{last_step:08d}.pt"
                 if not milestone.exists():
@@ -777,8 +1158,10 @@ def main():
             if (
                 not opts.benchmark
                 and is_main
-                and opts.milestone_every > 0
-                and last_step % opts.milestone_every == 0
+                and (
+                    extra_milestone
+                    or (opts.milestone_every > 0 and last_step % opts.milestone_every == 0)
+                )
             ):
                 export_pocket_safetensors(
                     run / f"milestone_{last_step:08d}.safetensors",
@@ -812,7 +1195,7 @@ def main():
             summary = {
                 "step": last_step,
                 "world_size": world_size,
-                "global_batch_size": opts.local_batch_size * world_size,
+                "global_batch_size": effective_local_batch * world_size,
                 "best_macro_validation": best if np.isfinite(best) else None,
                 "wall_seconds": time.perf_counter() - wall_start,
                 "active_seconds": active_seconds,

@@ -28,7 +28,6 @@ from array import array
 from collections import Counter, deque
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import ExitStack
-from itertools import groupby
 from pathlib import Path
 
 import numpy as np

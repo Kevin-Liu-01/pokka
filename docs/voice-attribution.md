@@ -31,7 +31,7 @@ All 40 built-in voice presets are derived strictly from **real human studio/rest
 | `ko-f` | Korean — Female (FLEURS-R 1572) | `ko` | F | **CC-BY-4.0** | `google/fleurs-r (ko_kr/dev, spk=1572, 5195074686645163779.wav)` | 53 | 7.2 KB |
 | `hi` | Hindi — Female (SYSPIN) | `hi` | F | **CC-BY-4.0** | `IISc SYSPIN Hindi Female` | 63 | 8.4 KB |
 | `hi-m` | Hindi — Male (SYSPIN) | `hi` | M | **CC-BY-4.0** | `IISc SYSPIN Hindi Male` | 63 | 8.4 KB |
-| `cs` | Czech — Female (Audiobooks) | `cs` | F | **CC-BY-4.0** | `chosenek/czech-speech-combined (audiobooks/ab_b01_ashlee_vance_elon_musk_0000582.wav)` | 63 | 8.4 KB |
+| `cs` | Czech — Female (Audiobooks b02) | `cs` | F | **CC-BY-4.0** | `chosenek/czech-speech-combined (audiobooks/ab_b02_csicsely_luk_a_nikol_nov_kov_0011468.wav)` | 63 | 8.4 KB |
 | `uk` | Ukrainian — Female (OpenTTS) | `uk` | F | **Apache-2.0** | `Yehor/opentts-uk (tetiana)` | 63 | 8.4 KB |
 | `fa` | Persian — Female (Mana-TTS) | `fa` | F | **CC0-1.0** | `MahtaFetrat/Mana-TTS` | 63 | 8.4 KB |
 | `tr` | Turkish — Male (FLEURS-R 1571) | `tr` | M | **CC-BY-4.0** | `google/fleurs-r (tr_tr/dev/6697846480281019676.wav, spk=1571)` | 63 | 8.4 KB |
