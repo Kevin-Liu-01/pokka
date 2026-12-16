@@ -325,7 +325,7 @@ class PokkaV5Frontend:
             else (path.parent / "assets" if (path.parent / "assets").is_dir() else V5_ASSETS_DIR)
         )
         data = path.read_bytes()
-        pin_obj = json.loads(pin.read_text()) if pin.exists() else None
+        pin_obj = json.loads(pin.read_text(encoding="utf-8")) if pin.exists() else None
         if verify_pin and pin_obj is not None:
             if hashlib.sha256(data).hexdigest() != pin_obj["tokenizer_sha256"]:
                 raise ValueError(f"Tokenizer SHA-256 mismatch for {path}")

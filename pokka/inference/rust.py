@@ -13,7 +13,7 @@ from pokka.inference.voices import read_voice_tensor
 class RustModel(TextSynthesis):
     def __init__(self, directory: Path, backend: str = "cpu"):
         self.package_dir = directory
-        self.package_config = json.loads((directory / "config.json").read_text())
+        self.package_config = json.loads((directory / "config.json").read_text(encoding="utf-8"))
         self.engine = PokkaEngine(
             str(directory), load_frontend=False, backend=backend, q8_flow=backend == "cpu"
         )

@@ -639,7 +639,7 @@ def build_russian_asset(out_dir: Path, ru_vocab_json: Path | None = None) -> dic
 
     corpus_vocab: dict[str, int] = {}
     if ru_vocab_json and ru_vocab_json.exists():
-        corpus_vocab = json.loads(ru_vocab_json.read_text())
+        corpus_vocab = json.loads(ru_vocab_json.read_text(encoding="utf-8"))
 
     vowels = frozenset("аеиоуыэюяё")
     stress_map: dict[str, int] = {}

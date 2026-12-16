@@ -45,7 +45,7 @@ class VoicePresets:
         reg_path = root / "voices.json"
         if not reg_path.is_file():
             return {}
-        return json.loads(reg_path.read_text())
+        return json.loads(reg_path.read_text(encoding="utf-8"))
 
     def list_voices(self) -> list[str]:
         """Return bundled voice preset IDs (e.g. ['en-us-f', 'en-gb-m', 'fr', ...])."""

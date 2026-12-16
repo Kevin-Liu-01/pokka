@@ -516,7 +516,7 @@ def infer_arch_from_torch_weights(
     if model_config is not None:
         import yaml
 
-        ycfg = yaml.safe_load(Path(model_config).read_text())
+        ycfg = yaml.safe_load(Path(model_config).read_text(encoding="utf-8"))
         tcfg = ycfg.get("flow_lm", {}).get("transformer", {})
         if rotary_dim_fraction is None:
             rotary_dim_fraction = float(tcfg.get("rotary_dim_fraction", 1.0))
@@ -561,7 +561,7 @@ def _copy_voices(
     allowed = set(voices_filter) if voices_filter is not None else None
     reg_src = voices_dir / "voices.json"
     if reg_src.is_file():
-        reg = json.loads(reg_src.read_text())
+        reg = json.loads(reg_src.read_text(encoding="utf-8"))
         kept_entries = []
         for entry in reg.get("voices", []):
             vid = entry["id"]
@@ -652,7 +652,7 @@ def export_bundle(
 
     if from_bundle is not None:
         src = Path(from_bundle)
-        src_cfg = json.loads((src / "config.json").read_text())
+        src_cfg = json.loads((src / "config.json").read_text(encoding="utf-8"))
         arch = dict(src_cfg["arch"])
         if rotary_dim_fraction is not None:
             arch["rotary_dim_fraction"] = float(rotary_dim_fraction)
