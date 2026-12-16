@@ -131,7 +131,11 @@ class Cache:
         tok_path = Path(frontend.get("tokenizer_path", V5_TOKENIZER_PATH))
         if not tok_path.exists():
             tok_path = V5_TOKENIZER_PATH
-        self.bpe = Tokenizer.from_file(str(tok_path)) if tok_path.exists() else None
+        if tok_path.exists():
+            _tok = Tokenizer.from_file(str(tok_path))
+            self.bpe = _tok.compile() if hasattr(_tok, "compile") else _tok
+        else:
+            self.bpe = None
         self.space_token_id: int | None = (
             self.bpe.token_to_id("Ġ") if self.bpe is not None else None
         )

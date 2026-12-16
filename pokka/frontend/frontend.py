@@ -351,7 +351,8 @@ class PokkaV5Frontend:
             else None
         )
         self._native = None
-        self.tokenizer = Tokenizer.from_str(data.decode())
+        tok = Tokenizer.from_str(data.decode())
+        self.tokenizer = tok.compile() if hasattr(tok, "compile") else tok
         self.vocab_size = self.tokenizer.get_vocab_size()
         vocab = self.tokenizer.get_vocab()
         self.lang_token_ids = {l: vocab[f"<|lang:{l}|>"] for l in LANGUAGES}
