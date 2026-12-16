@@ -902,6 +902,11 @@ impl WgpuEngine {
         let simd32 = adapter.limits().min_subgroup_size >= 32
             || (info.backend == wgpu::Backend::Metal && info.name.starts_with("Apple M"));
 
+        #[cfg(target_arch = "wasm32")]
+        let required_limits = wgpu::Limits::default();
+        #[cfg(not(target_arch = "wasm32"))]
+        let required_limits = adapter.limits();
+
         let (device, queue) = adapter
             .request_device(
                 &wgpu::DeviceDescriptor {
@@ -911,7 +916,7 @@ impl WgpuEngine {
                     } else {
                         wgpu::Features::empty()
                     },
-                    required_limits: adapter.limits(),
+                    required_limits,
                     memory_hints: wgpu::MemoryHints::Performance,
                 },
                 None,

@@ -1,8 +1,17 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use js_sys::{Float32Array, Function};
 use pokka_core::{apply_edge_fade, trim_chunk_silence, GenParams, PokkaFrontend, PokkaModel, StreamSilenceTrimmer};
 #[cfg(feature = "webgpu")]
 use pokka_core::WgpuEngine;
 use wasm_bindgen::prelude::*;
+
+static CANCEL: AtomicBool = AtomicBool::new(false);
+
+#[wasm_bindgen]
+pub fn cancel_synthesis() {
+    CANCEL.store(true, Ordering::Relaxed);
+}
 
 #[wasm_bindgen]
 pub fn pokka_version() -> String {
@@ -167,6 +176,7 @@ impl PokkaWasm {
         seed: u32,
         on_chunk: &Function,
     ) -> Result<String, JsValue> {
+        CANCEL.store(false, Ordering::Relaxed);
         let (v_frames, v_lat, chunks) =
             self.prepare_chunks(text, lang, voice, variety.as_deref())?;
         let n_chunks = chunks.len();
@@ -174,13 +184,24 @@ impl PokkaWasm {
         let mut total_steps = 0usize;
 
         for (ci, (toks, is_para)) in chunks.into_iter().enumerate() {
+            if CANCEL.load(Ordering::Relaxed) {
+                break;
+            }
             let params = self.chunk_params(temp, chunk_frames, seed, ci);
             let mut trimmer = StreamSilenceTrimmer::new(120);
-            let st = self.model.stream_tokens(&toks, v_lat, v_frames, &params, None, |pcm| {
-                if let Some(trimmed) = trimmer.push(pcm) {
-                    emit_pcm(on_chunk, &trimmed, &mut total_samples);
-                }
-            });
+            let st = self
+                .model
+                .stream_tokens(&toks, v_lat, v_frames, &params, None, |pcm| {
+                    if CANCEL.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if let Some(trimmed) = trimmer.push(pcm) {
+                        emit_pcm(on_chunk, &trimmed, &mut total_samples);
+                    }
+                });
+            if CANCEL.load(Ordering::Relaxed) {
+                break;
+            }
             if let Some(tail) = trimmer.finish() {
                 emit_pcm(on_chunk, &tail, &mut total_samples);
             }
@@ -237,6 +258,7 @@ impl PokkaWasm {
         seed: u32,
         on_chunk: Function,
     ) -> Result<String, JsValue> {
+        CANCEL.store(false, Ordering::Relaxed);
         let gpu = self
             .gpu
             .as_ref()
@@ -248,16 +270,25 @@ impl PokkaWasm {
         let mut total_steps = 0usize;
 
         for (ci, (toks, is_para)) in chunks.into_iter().enumerate() {
+            if CANCEL.load(Ordering::Relaxed) {
+                break;
+            }
             let mut trimmer = StreamSilenceTrimmer::new(120);
             let params = self.chunk_params(temp, chunk_frames, seed, ci);
             let stats = gpu
                 .stream_tokens_async(&self.model, &toks, v_lat, v_frames, &params, None, |pcm| {
+                    if CANCEL.load(Ordering::Relaxed) {
+                        return;
+                    }
                     if let Some(trimmed) = trimmer.push(pcm) {
                         emit_pcm(&on_chunk, &trimmed, &mut total_samples);
                     }
                 })
                 .await
                 .map_err(|e| JsValue::from_str(&e))?;
+            if CANCEL.load(Ordering::Relaxed) {
+                break;
+            }
             total_steps += stats.steps;
             if let Some(rem) = trimmer.finish() {
                 emit_pcm(&on_chunk, &rem, &mut total_samples);
