@@ -1753,17 +1753,20 @@ pub fn normalize_fr(text: &str) -> String {
 }
 
 // ============================================================================
-// Mandarin normalizer (exact 1:1 port of normalize_zh)
+// Mandarin & Cantonese normalizers (zh / yue)
 // ============================================================================
 
 const ZH_DIGITS: [char; 10] = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
 
-pub fn zh_int_to_words(n: i128) -> String {
+fn cjk_int_to_words(n: i128, is_yue: bool) -> String {
+    let neg_ch = if is_yue { "負" } else { "负" };
+    let wan_ch = if is_yue { "萬" } else { "万" };
+    let yi_ch = if is_yue { "億" } else { "亿" };
     if n == i128::MIN {
         return n.to_string();
     }
     if n < 0 {
-        return format!("负{}", zh_int_to_words(-n));
+        return format!("{neg_ch}{}", cjk_int_to_words(-n, is_yue));
     }
     if n < 10 {
         return ZH_DIGITS[n as usize].to_string();
@@ -1799,7 +1802,7 @@ pub fn zh_int_to_words(n: i128) -> String {
             };
             return format!("{}百一十{tail}", ZH_DIGITS[q as usize]);
         }
-        return format!("{}百{}", ZH_DIGITS[q as usize], zh_int_to_words(r));
+        return format!("{}百{}", ZH_DIGITS[q as usize], cjk_int_to_words(r, is_yue));
     }
     if n < 10_000 {
         let (q, r) = (n / 1000, n % 1000);
@@ -1807,110 +1810,381 @@ pub fn zh_int_to_words(n: i128) -> String {
             return format!("{}千", ZH_DIGITS[q as usize]);
         }
         if r < 100 {
-            return format!("{}千零{}", ZH_DIGITS[q as usize], zh_int_to_words(r));
+            return format!("{}千零{}", ZH_DIGITS[q as usize], cjk_int_to_words(r, is_yue));
         }
-        return format!("{}千{}", ZH_DIGITS[q as usize], zh_int_to_words(r));
+        return format!("{}千{}", ZH_DIGITS[q as usize], cjk_int_to_words(r, is_yue));
     }
     if n < 100_000_000 {
         let (q, r) = (n / 10_000, n % 10_000);
-        let head = format!("{}万", zh_int_to_words(q));
+        let head = format!("{}{wan_ch}", cjk_int_to_words(q, is_yue));
         if r == 0 {
             return head;
         }
         if r < 1000 {
-            return format!("{head}零{}", zh_int_to_words(r));
+            return format!("{head}零{}", cjk_int_to_words(r, is_yue));
         }
-        return format!("{head}{}", zh_int_to_words(r));
+        return format!("{head}{}", cjk_int_to_words(r, is_yue));
     }
     let (q, r) = (n / 100_000_000, n % 100_000_000);
-    let head = format!("{}亿", zh_int_to_words(q));
+    let head = format!("{}{yi_ch}", cjk_int_to_words(q, is_yue));
     if r == 0 {
         return head;
     }
     if r < 10_000_000 {
-        return format!("{head}零{}", zh_int_to_words(r));
+        return format!("{head}零{}", cjk_int_to_words(r, is_yue));
     }
-    format!("{head}{}", zh_int_to_words(r))
+    format!("{head}{}", cjk_int_to_words(r, is_yue))
 }
 
-fn zh_decimal(s: &str) -> String {
-    let neg = s.starts_with('-');
-    let body = s.trim_start_matches(['+', '-']);
+pub fn zh_int_to_words(n: i128) -> String {
+    cjk_int_to_words(n, false)
+}
+
+fn cjk_decimal(s: &str, is_yue: bool) -> String {
+    let clean = s.replace(',', "");
+    let neg = clean.starts_with('-');
+    let body = clean.trim_start_matches(['+', '-']);
+    let neg_ch = if is_yue { "負" } else { "负" };
+    let dot_ch = if is_yue { "點" } else { "点" };
     let out = if let Some((ip, fp)) = body.split_once('.') {
         let digs: String = fp
             .bytes()
             .filter(u8::is_ascii_digit)
             .map(|b| ZH_DIGITS[(b - b'0') as usize])
             .collect();
-        format!("{}点{digs}", zh_int_to_words(ip.parse().unwrap_or(0)))
+        format!("{}{dot_ch}{digs}", cjk_int_to_words(ip.parse().unwrap_or(0), is_yue))
     } else {
-        zh_int_to_words(body.parse().unwrap_or(0))
+        cjk_int_to_words(body.parse().unwrap_or(0), is_yue)
     };
     if neg {
-        format!("负{out}")
+        format!("{neg_ch}{out}")
     } else {
         out
     }
 }
 
-pub fn normalize_zh(text: &str) -> String {
-    static ZH_RES: OnceLock<(Regex, Regex, Regex, Regex)> = OnceLock::new();
-    let (re_yr_range, re_yr, re_pct, re_num) = ZH_RES.get_or_init(|| {
-        (
-            Regex::new(r"(\d{4})\s*[-–—~]\s*(\d{4})年").unwrap(),
-            Regex::new(r"(\d{4})年").unwrap(),
-            Regex::new(r"(-?\d+(?:\.\d+)?)\s*%").unwrap(),
-            Regex::new(r"(-?\d+(?:\.\d+)?)").unwrap(),
-        )
-    });
+fn cjk_num_boundary_ok(src: &str, start: usize, end: usize) -> bool {
+    let bad_prev_char =
+        prev_char(src, start).map_or(false, |c| c.is_ascii_alphanumeric() || c == '.');
+    let bad_prev_latin_sp = {
+        let mut chs = src[..start].chars().rev();
+        matches!((chs.next(), chs.next()), (Some(sp), Some(lat)) if sp.is_whitespace() && lat.is_ascii_alphabetic())
+    };
+    let bad_next_char =
+        next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric() || c == '.');
+    let bad_next_sp_latin = {
+        let mut chs = src[end..].chars();
+        matches!((chs.next(), chs.next()), (Some(sp), Some(lat)) if sp.is_whitespace() && lat.is_ascii_alphabetic())
+    };
+    !bad_prev_char && !bad_prev_latin_sp && !bad_next_char && !bad_next_sp_latin
+}
+
+struct CjkRes {
+    yr_range: Regex,
+    iso_date: Regex,
+    yr: Regex,
+    time_hms: Regex,
+    time_hm: Regex,
+    temp: Regex,
+    currency: Regex,
+    unit: Regex,
+    pct_range: Regex,
+    pct: Regex,
+    frac: Regex,
+    num_range: Regex,
+    two_clf: Regex,
+    num: Regex,
+    yue_d: Regex,
+}
+
+fn cjk_res() -> &'static CjkRes {
+    static RES: OnceLock<CjkRes> = OnceLock::new();
+    RES.get_or_init(|| CjkRes {
+        yr_range: Regex::new(r"(\d{4})\s*[-–—~]\s*(\d{4})年").unwrap(),
+        iso_date: Regex::new(r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})").unwrap(),
+        yr: Regex::new(r"(\d{4})年").unwrap(),
+        time_hms: Regex::new(r"(\d{1,2}):(\d{2}):(\d{2})").unwrap(),
+        time_hm: Regex::new(r"(\d{1,2}):(\d{2})").unwrap(),
+        temp: Regex::new(r"(-?\d+(?:\.\d+)?)\s*(°C|℃|°F|℉)").unwrap(),
+        currency: Regex::new(r"(HK\$|US\$|¥|￥|\$)(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)").unwrap(),
+        unit: Regex::new(r"(-?\d+(?:\.\d+)?)\s*(km/h|km|kg|mg|ml|cm|mm)").unwrap(),
+        pct_range: Regex::new(r"(-?\d+(?:\.\d+)?)\s*%\s*[-–—~]\s*(-?\d+(?:\.\d+)?)\s*%").unwrap(),
+        pct: Regex::new(r"(-?\d+(?:\.\d+)?)\s*%").unwrap(),
+        frac: Regex::new(r"(\d+)/(\d+)").unwrap(),
+        num_range: Regex::new(r"(\d+(?:\.\d+)?)\s*[-–—~]\s*(\d+(?:\.\d+)?)").unwrap(),
+        two_clf: Regex::new(r"2(个|個|位|名|家|间|間|件|本|张|張|条|條|只|隻|辆|輛|台|臺|部|架|座|栋|棟|棵|朵|杯|瓶|碗|盘|盤|盒|包|袋|箱|块|塊|片|段|次|遍|回|趟|场|場|顿|頓|天|周|週|岁|歲|年|倍|种|種|类|類|项|項|点|點|小时|小時|分钟|分鐘|公里|米|厘米|公斤|斤|克|元|蚊|美元|港元|万|萬|亿|億|千|百)").unwrap(),
+        num: Regex::new(r"(-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)").unwrap(),
+        yue_d: Regex::new(r"([多快好少大細早遲平貴靚近遠高矮長短新舊有呢嗰果邊乜仲慢靜輕重甜淡醒叻])[dD]").unwrap(),
+    })
+}
+
+fn normalize_cjk_chinese(text: &str, is_yue: bool) -> String {
+    let re = cjk_res();
+    let dot_ch = if is_yue { "點" } else { "点" };
+    let two_ch = if is_yue { "兩" } else { "两" };
+    let neg_ch = if is_yue { "負" } else { "负" };
     let digits_str = |s: &str| -> String {
         s.bytes()
             .filter(u8::is_ascii_digit)
             .map(|b| ZH_DIGITS[(b - b'0') as usize])
             .collect()
     };
-    let s = re_yr_range
+
+    // 1. Year ranges & ISO dates & 4-digit years
+    let s = re
+        .yr_range
         .replace_all(text, |c: &Captures| {
             format!("{}到{}年", digits_str(&c[1]), digits_str(&c[2]))
         })
         .into_owned();
-    let s = re_yr
-        .replace_all(&s, |c: &Captures| format!("{}年", digits_str(&c[1])))
-        .into_owned();
-    let s = re_pct
-        .replace_all(&s, |c: &Captures| format!("百分之{}", zh_decimal(&c[1])))
-        .into_owned();
     let s = replace_bounded(
-        re_num,
+        &re.iso_date,
         &s,
         |src, start, end| {
-            let bad_prev_char =
-                prev_char(src, start).map_or(false, |c| c.is_ascii_alphanumeric() || c == '.');
-            let bad_prev_latin_sp = {
-                let mut chs = src[..start].chars().rev();
-                matches!((chs.next(), chs.next()), (Some(sp), Some(lat)) if sp.is_whitespace() && lat.is_ascii_alphabetic())
-            };
-            let bad_next_char =
-                next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric() || c == '.');
-            let bad_next_sp_latin = {
-                let mut chs = src[end..].chars();
-                matches!((chs.next(), chs.next()), (Some(sp), Some(lat)) if sp.is_whitespace() && lat.is_ascii_alphabetic())
-            };
-            !bad_prev_char && !bad_prev_latin_sp && !bad_next_char && !bad_next_sp_latin
+            !prev_char(src, start).map_or(false, |c| c.is_ascii_alphanumeric() || c == '/' || c == '-')
+                && !next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric() || c == '/' || c == '-')
         },
         |c| {
-            let raw = &c[1];
-            let body = raw.trim_start_matches('-');
-            if !raw.contains('.') && ((body.starts_with('0') && body.len() >= 2) || body.len() > 9)
-            {
-                let pref = if raw.starts_with('-') { "负" } else { "" };
-                format!("{pref}{}", digits_str(body))
+            let mo: u32 = c[2].parse().unwrap_or(0);
+            let dy: u32 = c[3].parse().unwrap_or(0);
+            if (1..=12).contains(&mo) && (1..=31).contains(&dy) {
+                format!(
+                    "{}年{}月{}日",
+                    digits_str(&c[1]),
+                    cjk_int_to_words(mo as i128, is_yue),
+                    cjk_int_to_words(dy as i128, is_yue)
+                )
             } else {
-                zh_decimal(raw)
+                c[0].to_string()
             }
         },
     );
+    let s = re
+        .yr
+        .replace_all(&s, |c: &Captures| format!("{}年", digits_str(&c[1])))
+        .into_owned();
+
+    // 2. Clock times (HH:MM:SS and HH:MM)
+    let s = replace_bounded(
+        &re.time_hms,
+        &s,
+        |src, start, end| {
+            !prev_char(src, start).map_or(false, |c| c.is_ascii_alphanumeric() || c == ':')
+                && !next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric() || c == ':')
+        },
+        |c| {
+            let hh: i128 = c[1].parse().unwrap_or(99);
+            let mm: i128 = c[2].parse().unwrap_or(99);
+            let ss: i128 = c[3].parse().unwrap_or(99);
+            if (0..=23).contains(&hh) && (0..=59).contains(&mm) && (0..=59).contains(&ss) {
+                let mm_s = if mm > 0 && mm < 10 {
+                    format!("零{}", cjk_int_to_words(mm, is_yue))
+                } else {
+                    cjk_int_to_words(mm, is_yue)
+                };
+                let ss_s = if ss > 0 && ss < 10 {
+                    format!("零{}", cjk_int_to_words(ss, is_yue))
+                } else {
+                    cjk_int_to_words(ss, is_yue)
+                };
+                format!("{}{dot_ch}{mm_s}分{ss_s}秒", cjk_int_to_words(hh, is_yue))
+            } else {
+                c[0].to_string()
+            }
+        },
+    );
+    let s = replace_bounded(
+        &re.time_hm,
+        &s,
+        |src, start, end| {
+            !prev_char(src, start).map_or(false, |c| c.is_ascii_alphanumeric() || c == ':')
+                && !next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric() || c == ':')
+        },
+        |c| {
+            let hh: i128 = c[1].parse().unwrap_or(99);
+            let mm: i128 = c[2].parse().unwrap_or(99);
+            if (0..=23).contains(&hh) && (0..=59).contains(&mm) {
+                let h_w = if hh == 2 {
+                    two_ch.to_string()
+                } else {
+                    cjk_int_to_words(hh, is_yue)
+                };
+                if mm == 0 {
+                    format!("{h_w}{dot_ch}整")
+                } else if mm < 10 {
+                    format!("{h_w}{dot_ch}零{}分", cjk_int_to_words(mm, is_yue))
+                } else {
+                    format!("{h_w}{dot_ch}{}分", cjk_int_to_words(mm, is_yue))
+                }
+            } else {
+                c[0].to_string()
+            }
+        },
+    );
+
+    // 3. Temperatures (-5°C / 25℃ / 72°F)
+    let s = re
+        .temp
+        .replace_all(&s, |c: &Captures| {
+            let raw = &c[1];
+            let unit = match &c[2] {
+                "°C" | "℃" => if is_yue { "攝氏度" } else { "摄氏度" },
+                _ => if is_yue { "華氏度" } else { "华氏度" },
+            };
+            if let Some(pos) = raw.strip_prefix('-') {
+                format!("零下{}{unit}", cjk_decimal(pos, is_yue))
+            } else {
+                format!("{}{unit}", cjk_decimal(raw, is_yue))
+            }
+        })
+        .into_owned();
+
+    // 4. Currency (HK$, US$, $, ¥, ￥)
+    let s = replace_bounded(
+        &re.currency,
+        &s,
+        |src, start, end| {
+            !prev_char(src, start).map_or(false, |c| c.is_ascii_alphanumeric())
+                && !next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric())
+        },
+        |c| {
+            let unit = match &c[1] {
+                "HK$" => "港元",
+                "US$" | "$" => "美元",
+                _ => "元",
+            };
+            format!("{}{unit}", cjk_decimal(&c[2], is_yue))
+        },
+    );
+
+    // 5. Common metric units attached to numbers (before Latin guard skips them)
+    let s = replace_bounded(
+        &re.unit,
+        &s,
+        |src, start, end| {
+            !prev_char(src, start).map_or(false, |c| c.is_ascii_alphanumeric() || c == '.')
+                && !next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric())
+        },
+        |c| {
+            let u = match &c[2] {
+                "km/h" => if is_yue { "公里每小時" } else { "公里每小时" },
+                "km" => "公里",
+                "kg" => "公斤",
+                "mg" => "毫克",
+                "ml" => "毫升",
+                "cm" => "厘米",
+                "mm" => "毫米",
+                other => other,
+            };
+            format!("{}{u}", cjk_decimal(&c[1], is_yue))
+        },
+    );
+
+    // 6. Percentage ranges & percentages
+    let s = re
+        .pct_range
+        .replace_all(&s, |c: &Captures| {
+            format!(
+                "百分之{}到百分之{}",
+                cjk_decimal(&c[1], is_yue),
+                cjk_decimal(&c[2], is_yue)
+            )
+        })
+        .into_owned();
+    let s = re
+        .pct
+        .replace_all(&s, |c: &Captures| {
+            let raw = &c[1];
+            if let Some(pos) = raw.strip_prefix('-') {
+                format!("{neg_ch}百分之{}", cjk_decimal(pos, is_yue))
+            } else {
+                format!("百分之{}", cjk_decimal(raw, is_yue))
+            }
+        })
+        .into_owned();
+
+    // 7. Fractions (a/b -> b分之a)
+    let s = replace_bounded(
+        &re.frac,
+        &s,
+        |src, start, end| {
+            !prev_char(src, start).map_or(false, |c| c.is_ascii_alphanumeric() || c == '/' || c == '.')
+                && !next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric() || c == '/' || c == '.')
+        },
+        |c| {
+            format!(
+                "{}分之{}",
+                cjk_int_to_words(c[2].parse().unwrap_or(0), is_yue),
+                cjk_int_to_words(c[1].parse().unwrap_or(0), is_yue)
+            )
+        },
+    );
+
+    // 8. Numeric ranges (10-20 -> 十到二十)
+    let s = replace_bounded(
+        &re.num_range,
+        &s,
+        |src, start, end| {
+            cjk_num_boundary_ok(src, start, end)
+                && !prev_char(src, start).map_or(false, |c| c == '-' || c == '/')
+                && !next_char(src, end).map_or(false, |c| c == '-' || c == '/')
+        },
+        |c| format!("{}到{}", cjk_decimal(&c[1], is_yue), cjk_decimal(&c[2], is_yue)),
+    );
+
+    // 9. Standalone "2" before common classifiers -> 两 / 兩 (not 第2, 12, 2.5, etc.)
+    let s = replace_bounded(
+        &re.two_clf,
+        &s,
+        |src, start, _end| {
+            !prev_char(src, start).map_or(false, |c| {
+                c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '第'
+            })
+        },
+        |c| format!("{two_ch}{}", &c[1]),
+    );
+
+    // 10. Remaining numbers (including comma-grouped integers like 1,200)
+    let s = replace_bounded(
+        &re.num,
+        &s,
+        cjk_num_boundary_ok,
+        |c| {
+            let raw = &c[1];
+            let body = raw.trim_start_matches('-');
+            if !raw.contains('.')
+                && !raw.contains(',')
+                && ((body.starts_with('0') && body.len() >= 2) || body.len() > 9)
+            {
+                let pref = if raw.starts_with('-') { neg_ch } else { "" };
+                format!("{pref}{}", digits_str(body))
+            } else {
+                cjk_decimal(raw, is_yue)
+            }
+        },
+    );
+
+    // 11. Cantonese colloquial HK shorthand: 多d / 快d / 呢d -> 多啲 / 快啲 / 呢啲
+    let s = if is_yue {
+        replace_bounded(
+            &re.yue_d,
+            &s,
+            |src, _start, end| !next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric()),
+            |c| format!("{}啲", &c[1]),
+        )
+    } else {
+        s
+    };
+
     collapse_ws(&s)
+}
+
+pub fn normalize_zh(text: &str) -> String {
+    normalize_cjk_chinese(text, false)
+}
+
+pub fn normalize_yue(text: &str) -> String {
+    normalize_cjk_chinese(text, true)
 }
 
 // ============================================================================
@@ -2007,13 +2281,14 @@ where
         s = stash(pat, &s, &mut saved);
     }
 
-    if matches!(language, "en" | "fr" | "zh") && !s.is_ascii() {
+    if matches!(language, "en" | "fr" | "zh" | "yue") && !s.is_ascii() {
         s = s.chars().map(ascii_decimal).collect();
     }
     s = match language {
         "en" => normalize_en(&s, en_is_known, variety),
         "fr" => normalize_fr(&s),
         "zh" => normalize_zh(&s),
+        "yue" => normalize_yue(&s),
         "es" | "de" | "it" | "pt" | "ru" => normalize_conservative_percent_units(&s, language),
         _ => s,
     };
@@ -2151,5 +2426,47 @@ mod tests {
             norm_en("He met Jan. They will wed in the sun."),
             "He met Jan. They will wed in the sun."
         );
+    }
+
+    #[test]
+    fn mandarin_and_cantonese_normalization() {
+        let nzh = |s: &str| normalize_text(s, "zh", |_| false, None, true);
+        let nyue = |s: &str| normalize_text(s, "yue", |_| false, None, true);
+
+        // Existing ZH invariants
+        assert_eq!(
+            nzh("So, it's not as tall as Taipei 101, 高度435公尺。"),
+            "So, it's not as tall as Taipei 101, 高度四百三十五公尺。"
+        );
+        assert_eq!(
+            nzh("2020-2025年代码042122"),
+            "二零二零到二零二五年代码零四二一二二"
+        );
+
+        // Expanded ZH dates, times, temps, currency, units, percents, fractions, ranges, 2->两
+        assert_eq!(nzh("2026/05/12 14:30"), "二零二六年五月十二日 十四点三十分");
+        assert_eq!(nzh("09:05和09:00"), "九点零五分和九点整");
+        assert_eq!(nzh("-5°C到25℃"), "零下五摄氏度到二十五摄氏度");
+        assert_eq!(nzh("¥1,200和$50和HK$100"), "一千二百元和五十美元和一百港元");
+        assert_eq!(nzh("120km/h和50kg和10cm"), "一百二十公里每小时和五十公斤和十厘米");
+        assert_eq!(nzh("15%-20%和-3.5%"), "百分之十五到百分之二十和负百分之三点五");
+        assert_eq!(nzh("占比1/3，共10-20人"), "占比三分之一，共十到二十人");
+        assert_eq!(nzh("我有2个苹果，第2个很大，共12个"), "我有两个苹果，第二个很大，共十二个");
+
+        // Cantonese (Traditional units, classifiers, HK colloquial d->啲, false-positive guards)
+        assert_eq!(
+            nyue("展覽吸引咗300幾間參展商，包括11個國家。"),
+            "展覽吸引咗三百幾間參展商，包括十一個國家。"
+        );
+        assert_eq!(
+            nyue("仲會鼓勵員工多d搭公共交通工具，快D出發！"),
+            "仲會鼓勵員工多啲搭公共交通工具，快啲出發！"
+        );
+        assert_eq!(
+            nyue("有2個選擇，第2個平d，收HK$1,500，跌-2.5%。"),
+            "有兩個選擇，第二個平啲，收一千五百港元，跌負百分之二點五。"
+        );
+        // Must NOT corrupt Latin tech tokens like 3D / HD / COVID-19
+        assert_eq!(nyue("3D電影同HD電視"), "3D電影同HD電視");
     }
 }

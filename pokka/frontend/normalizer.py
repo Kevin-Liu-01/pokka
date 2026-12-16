@@ -28,6 +28,10 @@ def normalize_zh(text):
     return normalize_text(text, "zh")
 
 
+def normalize_yue(text):
+    return normalize_text(text, "yue")
+
+
 __all__ = [
     "NORMALIZER_VERSION",
     "clean_text",
@@ -42,6 +46,7 @@ __all__ = [
     "normalize_en",
     "normalize_fr",
     "normalize_text",
+    "normalize_yue",
     "normalize_zh",
     "zh_int_to_words",
 ]

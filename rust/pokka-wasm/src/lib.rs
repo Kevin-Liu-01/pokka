@@ -41,7 +41,8 @@ impl PokkaWasm {
             .model
             .resolve_voice(voice, eff_var)
             .map_err(|e| JsValue::from_str(&e))?;
-        let plan = self.frontend.split_text_for_tts(text, lang, eff_var, 280);
+        let max_tok = pokka_core::chunking::default_max_tokens(lang);
+        let plan = self.frontend.split_text_for_tts(text, lang, eff_var, max_tok);
         let chunks = plan
             .into_iter()
             .map(|(chunk_text, is_para)| (self.frontend.encode(lang, &chunk_text, eff_var), is_para))

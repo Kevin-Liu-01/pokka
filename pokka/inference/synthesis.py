@@ -64,6 +64,11 @@ def _plan(
     return plan
 
 
+def default_max_tokens_per_chunk(language: str) -> int:
+    """Language-aware default chunk budget (Cantonese emits 3 tokens/char)."""
+    return 110 if language == "yue" else 280
+
+
 class TextSynthesis(VoicePresets):
     """Backends implement generate, stream_audio and _read_voice_tensor."""
 
@@ -75,7 +80,7 @@ class TextSynthesis(VoicePresets):
         *,
         frontend: PokkaV5Frontend,
         variety: str | None = None,
-        max_tokens_per_chunk: int = 280,
+        max_tokens_per_chunk: int | None = None,
         split_by_sentence: bool = True,
         min_tokens_per_chunk: int = 25,
         trim_silence: bool = True,
@@ -91,12 +96,17 @@ class TextSynthesis(VoicePresets):
         Each chunk stays within the token budget. The trimmer buffers trailing
         silence while releasing speech as soon as it arrives.
         """
+        eff_max_tokens = (
+            default_max_tokens_per_chunk(language)
+            if max_tokens_per_chunk is None
+            else max_tokens_per_chunk
+        )
         plan = _plan(
             frontend,
             text,
             language,
             variety,
-            max_tokens_per_chunk,
+            eff_max_tokens,
             split_by_sentence,
             min_tokens_per_chunk,
             pause_seconds,
@@ -141,7 +151,7 @@ class TextSynthesis(VoicePresets):
         *,
         frontend: PokkaV5Frontend,
         variety: str | None = None,
-        max_tokens_per_chunk: int = 280,
+        max_tokens_per_chunk: int | None = None,
         split_by_sentence: bool = True,
         min_tokens_per_chunk: int = 25,
         trim_silence: bool = True,
@@ -152,12 +162,17 @@ class TextSynthesis(VoicePresets):
         **stream_kwargs,
     ) -> tuple[np.ndarray, dict[str, Any]]:
         """Synthesize arbitrary-length text with per-sentence chunking, edge trimming, and metadata."""
+        eff_max_tokens = (
+            default_max_tokens_per_chunk(language)
+            if max_tokens_per_chunk is None
+            else max_tokens_per_chunk
+        )
         plan = _plan(
             frontend,
             text,
             language,
             variety,
-            max_tokens_per_chunk,
+            eff_max_tokens,
             split_by_sentence,
             min_tokens_per_chunk,
             pause_seconds,

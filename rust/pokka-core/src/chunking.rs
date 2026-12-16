@@ -2,6 +2,17 @@
 use regex::Regex;
 use std::sync::OnceLock;
 
+/// Recommended per-chunk token budget by language.
+/// Cantonese (`yue`) emits 3 phonetic tokens per character (onset + rime + tone)
+/// and has an ~8s training-segment EOS prior, so capping chunks at 110 tokens
+/// splits multi-clause sentences cleanly at commas and prevents early EOS.
+pub fn default_max_tokens(language: &str) -> usize {
+    match language {
+        "yue" => 110,
+        _ => 280,
+    }
+}
+
 fn sentences(text: &str) -> Vec<&str> {
     static ABBREV: OnceLock<Regex> = OnceLock::new();
     let abbrev = ABBREV.get_or_init(|| Regex::new(

@@ -25,11 +25,37 @@ def jyutping(node, prefix=""):
         yield from jyutping(child, prefix + char)
 
 
+# Spoken Mainland single-char defaults where pypinyin puts a rarer/archaic reading first
+# (compounds taking the secondary reading like 长大/得到/心脏/似的/一切/子弹/咀嚼 are
+# already covered by zh_phrases.json.gz), plus high-frequency missing multi-char readings.
+ZH_OVERRIDES: dict[str, list[str]] = {
+    "谁": ["shei2"],
+    "长": ["chang2"],
+    "得": ["de5"],
+    "脏": ["zang1"],
+    "似": ["si4"],
+    "切": ["qie1"],
+    "弹": ["tan2"],
+    "嚼": ["jiao2"],
+    "没还": ["mei2", "huan2"],
+    "还鞘": ["huan2", "qiao4"],
+    "还我": ["huan2", "wo3"],
+    "还你": ["huan2", "ni3"],
+    "还他": ["huan2", "ta1"],
+    "还她": ["huan2", "ta1"],
+    "白切": ["bai2", "qie1"],
+    "弹吉他": ["tan2", "ji2", "ta1"],
+}
+
+
 def pinyin():
+    rows: dict[str, list[str]] = {}
     for word in [*map(chr, PINYIN_DICT), *PHRASES_DICT]:
         reading = lazy_pinyin(word, style=Style.TONE3, neutral_tone_with_five=True, errors=list)
         if len(word) == len(reading):
-            yield word, reading
+            rows[word] = reading
+    rows.update(ZH_OVERRIDES)
+    yield from rows.items()
 
 
 if __name__ == "__main__":

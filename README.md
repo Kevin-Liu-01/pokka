@@ -10,7 +10,7 @@
 
 - **Lightweight & self-contained:** `225 MB` (**Pokka Mini**) or `561 MB` (**Pokka**) on disk includes the Q8 transformer, FP32 flow head, Q8 **Pokka Vocos** vocoder, FP16 Mimi voice encoder, tokenizer, pure-Rust English POS heteronym tagger, pronunciation dictionaries, and built-in studio voices. Zero cloud calls, zero PyTorch or MLX dependency for inference.
 - **Ultra-fast with low-latency streaming:** On an Apple M4 Pro, **Pokka Mini runs at `75.4×` real-time (`15.1 ms` TTFA; `78.5×` / `8.7 ms` on paragraphs)** on Metal and **`39.7×` real-time** on pure-Rust CPU; **Pokka runs at `24.6×` real-time (`35.5 ms` TTFA)** on Metal and **`9.7×` real-time** on pure-Rust CPU — plus **`17.6×` RT WebGPU** and in-browser **WASM SIMD128** (`143 MB` slim bundle).
-- **Strong multilingual & zero-shot quality:** `4.325` EN Studio UTMOS22 (`11.85 dB` Praat HNR, `12.25 ¢` pitch curvature), `4.19%` 21-language MiniMax macro error (`2.67%` on Shared-14 with `0` cap-hits on Pokka Mini), and `1.40%` Seed-TTS-Eval EN WER across 200 unseen speakers (beating Kokoro-82M's `1.91%`).
+- **Strong multilingual & zero-shot quality:** `4.325` EN Studio UTMOS22 (`11.85 dB` Praat HNR, `12.25 ¢` pitch curvature), `2.86%` 21-language MiniMax macro error (`2.62%` on Shared-14 with `0` cap-hits on Pokka Mini; `2.06%` Cantonese CER / `1.29%` Jyutping PER), and `1.40%` Seed-TTS-Eval EN WER (`2.22–2.65%` ZH CER via official `paraformer-zh`) across 400 unseen speakers.
 - **Clean, zero-GPL pronunciation frontend:** Covers 25 languages (including `en-US` / `en-GB` / `en-AU`, `pt-BR` / `pt-PT`, and 5 Arabic varieties) with deterministic text normalization (numbers, currencies, calendar dates, unit codes, abbreviations), a built-in `1.29 MB` Averaged Perceptron English POS tagger (`98.9%` heteronym accuracy across 731 Misaki heteronyms, `0.005 ms` Rust overhead), and phonetic/stress rules.
 - **Zero-shot voice cloning + 40 permissive studio voices:** Clone any voice from a 5-second clip (including cross-lingually) in `~7.6 ms` on Metal, or pick from 40 pre-encoded `~8 KB` studio presets licensed strictly under `CC0-1.0`, `CC-BY-4.0`, and `Apache-2.0`.
 
@@ -100,8 +100,8 @@ huggingface-cli download bgub/pokka --include "pokka-mini-web/*" --local-dir ./w
 
 | Model | Size | Languages | Voice Cloning | M4 TTFA (`3-sent`) | M4 Metal / CPU Speed | EN Studio (`N=50`) WER / UTMOS | Seed-TTS-Eval (`200+200`) EN WER / WavLM SIM | MiniMax Shared-14 (`N=700`) / All-21 Macro Error |
 |---|---:|---:|:---:|---:|---:|---:|---:|---:|
-| **Pokka (`pokka-q8`)** | 561 MB | **25** | **Yes** (`7.6 ms`) | **37.0 ms** | **24.6×** / **9.7× RT** | 1.32% *(0.81% prose)* / **4.325** | **1.40%** / **0.9338** | 3.16% / **4.19%** |
-| **Pokka Mini (`pokka-mini-q8`)** | **225 MB** | **15** | **Yes** (`7.6 ms`) | **8.7 ms** | **75.4×** / **39.7× RT** | 1.20% *(0.54% prose)* / **4.061** | **1.49%** / 0.9238 | **2.67%** *(0 caps)* / — |
+| **Pokka (`pokka-q8`)** | 561 MB | **25** | **Yes** (`7.6 ms`) | **37.0 ms** | **24.6×** / **9.7× RT** | 1.32% *(0.81% prose)* / **4.325** | **1.40%** / **0.9338** | 3.16% / **2.86%** |
+| **Pokka Mini (`pokka-mini-q8`)** | **225 MB** | **15** | **Yes** (`7.6 ms`) | **8.7 ms** | **75.4×** / **39.7× RT** | 1.20% *(0.54% prose)* / **4.061** | **1.49%** / 0.9238 | **2.62%** *(0 caps)* / — |
 | **Pokka Mini Web (`pokka-mini-web`)** | **143 MB** | **15** | Presets | **8.3 ms** | **72.4×** / **40.2× RT** | **1.08%** *(0.40% prose)* / **4.027** | — | — |
 | **Kokoro-82M (MLX BF16)** | 355 MB\* | 8 | No | 532.8 ms | 32.5× / 13.6× RT | **0.84%** *(0.67% prose)* / **4.398** | 1.91% / N/A | N/A *(8 langs)* |
 

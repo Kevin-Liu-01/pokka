@@ -159,7 +159,7 @@ impl PyPokkaEngine {
         variety = None,
         temp = 0.25,
         chunk_frames = 8,
-        max_tokens_per_chunk = 280,
+        max_tokens_per_chunk = None,
         seed = 470
     ))]
     #[allow(clippy::too_many_arguments)]
@@ -172,7 +172,7 @@ impl PyPokkaEngine {
         variety: Option<&str>,
         temp: f32,
         chunk_frames: usize,
-        max_tokens_per_chunk: usize,
+        max_tokens_per_chunk: Option<usize>,
         seed: u64,
     ) -> PyResult<(Bound<'py, PyArray1<f32>>, Bound<'py, PyDict>)> {
         let fe = self.frontend()?;
@@ -183,7 +183,9 @@ impl PyPokkaEngine {
             .model
             .resolve_voice(voice_key, eff_var)
             .map_err(PyRuntimeError::new_err)?;
-        let plan = pokka_core::chunking::split(text, max_tokens_per_chunk, true, 25, |s| {
+        let max_tok = max_tokens_per_chunk
+            .unwrap_or_else(|| pokka_core::chunking::default_max_tokens(lang));
+        let plan = pokka_core::chunking::split(text, max_tok, true, 25, |s| {
             processing::encode(py, fe, lang, s, eff_var).map(|tokens| tokens.len())
         })?;
         let encoded_chunks = plan

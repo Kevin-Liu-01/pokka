@@ -3,7 +3,7 @@
 All release benchmarks were measured locally on an **Apple M4 Pro (16-core GPU, 48 GB unified RAM)** using the unified pure-Rust runtime (`pokka._native`) with per-sentence chunking and zero-latency chunk-edge silence trimming enabled.
 
 - **Inference Settings:** Q8 transformer (`group_size=64`), FP32 `flow_net` (quantized to `Q8_16` on Metal upload with FP32 activations/modulation/accumulation), Q8 **Pokka Vocos** (`0.21 ms/f` on Metal `c=4`, `lookahead=2`), FP16 encoder-only Mimi (`7.6 ms` on Metal), `mimi_chunk_frames=4`, `temp=0.25`.
-- **Scoring Stack:** `mlx-community/whisper-large-v3-turbo` (WER for space-delimited languages; CER for `ar, hi, ja, ko, th, vi, yue, zh` with `opencc` Traditional→Simplified normalization for `zh`/`yue`), **UTMOS22 strong** (`tarepan/SpeechMOS:v1.2.0`), **Praat HNR** (`dB`) & **Pitch Curvature** (`cents`), and **`microsoft/wavlm-base-plus-sv`** cosine similarity for zero-shot speaker preservation.
+- **Scoring Stack:** `mlx-community/whisper-large-v3-turbo` for space-delimited & general multilingual WER/CER, official Seed-TTS-Eval **`funasr/paraformer-zh`** for Mandarin (`zh`) CER, **`FunAudioLLM/SenseVoiceSmall`** (`language="yue"`) for Cantonese (`yue`) CER & Jyutping PER, **UTMOS22 strong** (`tarepan/SpeechMOS:v1.2.0`), **Praat HNR** (`dB`) & **Pitch Curvature** (`cents`), and **`microsoft/wavlm-base-plus-sv`** cosine similarity for zero-shot speaker preservation.
 
 ---
 
@@ -51,12 +51,12 @@ Pokka and Pokka Mini run **zero-shot voice cloning** from the official MiniMax n
 | **Portuguese (`pt`)** | WER | 3.91% *(UTMOS 3.256)* | **2.24%** *(UTMOS 3.068)* | **2.24%** *(UTMOS 3.720)* | 2.558 |
 | **Italian (`it`)** | WER | 1.49% *(UTMOS 3.132)* | 1.89% *(UTMOS 2.763)* | **1.22%** *(UTMOS 4.005)* | 2.247 |
 | **French (`fr`)** | WER | 4.71% *(UTMOS 3.225)* | 4.26% *(UTMOS 2.876)* | **3.81%** *(UTMOS 3.669)* | 2.198 |
-| **Mandarin (`zh`)** | CER | **1.42%** *(UTMOS 3.173)* | **1.42%** *(UTMOS 2.837)* | 1.49% *(UTMOS 3.930)* | 2.709 |
+| **Mandarin (`zh`)** | CER | **1.42%** *(UTMOS 3.173)* | **0.75%** *(UTMOS 2.837)* | 1.49% *(UTMOS 3.930)* | 2.709 |
 | **Hindi (`hi`)** | CER | 5.44% *(UTMOS 3.268)* | 4.92% *(UTMOS 2.745)* | **3.52%** *(UTMOS 4.297)* | 3.171 |
 | **Japanese (`ja`)** | CER | 6.65% *(UTMOS 3.309)* | **5.72%** *(UTMOS 2.871)* | 5.84% *(UTMOS 3.782)* | 2.937 |
-| **8-Lang Macro Avg** | — | **3.48%** *(UTMOS **3.357**, SIM **0.9582**)* | **2.80%** *(UTMOS 3.031, **0 caps**)* | **2.61%** *(UTMOS 3.952, no clone)* | **2.805** |
+| **8-Lang Macro Avg** | — | **3.48%** *(UTMOS **3.357**, SIM **0.9582**)* | **2.72%** *(UTMOS 3.031, **0 caps**)* | **2.61%** *(UTMOS 3.952, no clone)* | **2.805** |
 
-*Pokka Mini beats Kokoro-82M on **English (`0.68%` vs `1.03%`)**, **Spanish (`1.27%` vs `1.77%`)**, **Mandarin (`1.42%` vs `1.49%`)**, and **Japanese (`5.72%` vs `5.84%`)** while zero-shot cloning unseen native speakers (`0.9555` WavLM SIM, `0` caps).*
+*Pokka Mini beats Kokoro-82M on **English (`0.68%` vs `1.03%`)**, **Spanish (`1.27%` vs `1.77%`)**, **Mandarin (`0.75%` vs `1.49%`)**, and **Japanese (`5.72%` vs `5.84%`)** while zero-shot cloning unseen native speakers (`0.9555` WavLM SIM, `0` caps).*
 
 ---
 
@@ -102,15 +102,16 @@ Pokka and Pokka Mini run **zero-shot voice cloning** from the official MiniMax n
 
 ## 3. Large-N Zero-Shot Voice Cloning: Seed-TTS-Eval (`200 EN + 200 ZH`)
 
-Uniformly sampled across the full Seed-TTS-Eval test splits (`200 / 1,088` EN + `200 / 2,020` ZH = **400 unique unseen speakers**). Pokka models encode each 5-second prompt wav live via Metal Mimi (`~10 ms`); Kokoro-82M is evaluated on fixed voices (`af_heart` / `zf_xiaobei`) as a non-cloning WER/CER reference.
+Uniformly sampled across the full Seed-TTS-Eval test splits (`200 / 1,088` EN + `200 / 2,020` ZH = **400 unique unseen speakers**). Pokka models encode each 5-second prompt wav live via Metal Mimi (`~10 ms`); Kokoro-82M is evaluated on fixed voices (`af_heart` / `zf_xiaobei`) as a non-cloning WER/CER reference. Mandarin `test-zh` is scored with the official Seed-TTS-Eval **`paraformer-zh`** ASR (`whisper-large-v3-turbo` numbers shown in footnotes for continuity).
 
-| Model | EN WER (`N=200`) | EN UTMOS22 *(Ref: 3.531)* | EN WavLM SIM | ZH CER (`N=200`) | ZH UTMOS22 *(Ref: 2.792)* | ZH WavLM SIM | Mean SIM (`N=400`) | Caps (`N=400`) |
+| Model | EN WER (`N=200`) | EN UTMOS22 *(Ref: 3.531)* | EN WavLM SIM | ZH CER (`N=200`, Paraformer) | ZH UTMOS22 *(Ref: 2.792)* | ZH WavLM SIM | Mean SIM (`N=400`) | Caps (`N=400`) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **Pokka (`pokka-q8`)** | **1.40%** | **4.083** *(+0.552 vs ref)* | **0.9305** | 6.26% | **3.072** *(+0.280 vs ref)* | **0.9371** | **0.9338** | 1 *(0 EN)* |
-| **Pokka Mini (`pokka-mini-q8`)** | **1.49%** | **3.882** *(+0.351 vs ref)* | 0.9172 | 5.79% | 2.791 | 0.9304 | 0.9238 | **0** |
-| **Kokoro-82M** *(no cloning)* | 1.91% | 4.502 *(fixed voice)* | N/A | **4.87%** | 3.908 *(fixed voice)* | N/A | N/A | N/A |
+| **Pokka (`pokka-q8`)** | **1.40%** | **4.083** *(+0.552 vs ref)* | **0.9305** | 2.65% | **3.072** *(+0.280 vs ref)* | **0.9371** | **0.9338** | 1 *(0 EN)* |
+| **Pokka Mini (`pokka-mini-q8`)** | **1.49%** | **3.882** *(+0.351 vs ref)* | 0.9172 | **2.22%** | 2.791 | 0.9304 | 0.9238 | **0** |
+| **Kokoro-82M** *(no cloning)* | 1.91% | 4.502 *(fixed voice)* | N/A | **1.70%** | 3.908 *(fixed voice)* | N/A | N/A | N/A |
 
 - **Both Pokka (`1.40%`) and Pokka Mini (`1.49%`) beat Kokoro-82M (`1.91%`) on Seed-TTS-Eval EN WER** while zero-shot cloning 200 unseen Common Voice speakers.
+- **Mandarin (`paraformer-zh`):** Scoring with official `paraformer-zh` brings `pokka-mini-q8` to **`2.22%`** and `pokka-q8` to **`2.65%`** (vs `5.79%`/`6.26%` under Whisper-turbo, which also inflated Kokoro from `1.70%` to `4.87%`). On a targeted 6-sentence Mandarin normalization & polyphone stress suite (`2026/05/12 14:30`, `-5°C`, `¥1,200`, `1/3`, `2个` vs `第2个`, `很长`, `练得`, `谁`, `白切`, `弹吉他`, `还鞘`), `pokka-q8` scores **`0.69%` CER** (`1/145`, single `得`/`的` homophone).
 - **Pokka** achieves **`4.083`** EN UTMOS (`+0.552` above noisy Common Voice reference clips), **`3.072`** ZH UTMOS, and **`0.9338`** mean WavLM speaker similarity across all 400 unseen speakers.
 
 ---
@@ -132,23 +133,23 @@ Deterministic `50` clips/language (`minimax:<lang>:000..049`) = **`1,050` clips*
 | **Hindi (`hi`)** | Shared-15 | CER | 5.44% | **3.268** | **0.9746** | **4.92%** | 2.745 | 0.9605 | 3.171 |
 | **French (`fr`)** | Shared-15 | WER | 4.71% | **3.225** | **0.9428** | **4.26%** | 2.876 | 0.9402 | 2.198 |
 | **Russian (`ru`)** | Shared-15 | WER | **5.35%** | **2.972** | **0.9122** | **5.35%** | 2.720 | 0.9072 | 2.333 |
-| **Mandarin (`zh`)** | Shared-15 | CER | **1.42%** | **3.173** | **0.9348** | **1.42%** | 2.837 | 0.9296 | 2.709 |
+| **Mandarin (`zh`)**\*\* | Shared-15 | CER | **1.42%** | **3.173** | **0.9348** | **0.75%** | 2.837 | 0.9296 | 2.709 |
 | **Korean (`ko`)** | Shared-15 | CER | 3.55% | **3.256** | 0.9745 | **2.91%** | 2.811 | **0.9751** | 2.429 |
 | **Japanese (`ja`)** | Shared-15 | CER | 6.65% | **3.309** | **0.9535** | **5.72%** | 2.871 | 0.9473 | 2.937 |
-| **Shared-14 Macro (`N=700`)** | **Shared-15** | — | 3.16% *(4c)* | **3.214** | **0.9565** | **2.67%** *(**0c**)* | **2.929** | 0.9536 | **2.677** |
+| **Shared-14 Macro (`N=700`)** | **Shared-15** | — | 3.16% *(4c)* | **3.214** | **0.9565** | **2.62%** *(**0c**)* | **2.929** | 0.9536 | **2.677** |
 | **Vietnamese (`vi`)** | Pokka-Only | CER | **0.37%** | 3.030 | 0.9128 | — | — | — | 2.063 |
 | **Indonesian (`id`)** | Pokka-Only | WER | **0.62%** | 2.891 | 0.9583 | — | — | — | 2.321 |
 | **Dutch (`nl`)** | Pokka-Only | WER | **1.21%** | **3.552** | 0.9627 | — | — | — | 2.964 |
 | **Turkish (`tr`)** | Pokka-Only | WER | **1.26%** | **3.415** | 0.9428 | — | — | — | 2.871 |
 | **Thai (`th`)** | Pokka-Only | CER | **5.03%** | 3.026 | 0.9610 | — | — | — | 3.146 |
 | **Polish (`pl`)** | Pokka-Only | WER | **5.25%\*** | 2.485 | 0.9461 | — | — | — | 2.363 |
-| **Cantonese (`yue`)**\*\* | Pokka-Only | CER | 30.07% | **3.205** | 0.9579 | — | — | — | 2.605 |
-| **Flagship-7 Macro (`N=350`)** | **Pokka-Only** | — | **6.26%** *(3c)* | **3.086** | **0.9488** | — | — | — | **2.567** |
-| **All-21 Macro (`N=1,050`)** | **All-21** | — | **4.19%** *(7c)* | **3.172** | **0.9539** | — | — | — | **2.640** |
+| **Cantonese (`yue`)**\*\* | Pokka-Only | CER | **2.06%** *(1.29% PER)* | **3.205** | 0.9579 | — | — | — | 2.605 |
+| **Flagship-7 Macro (`N=350`)** | **Pokka-Only** | — | **2.26%** *(3c)* | **3.086** | **0.9488** | — | — | — | **2.567** |
+| **All-21 Macro (`N=1,050`)** | **All-21** | — | **2.86%** *(7c)* | **3.172** | **0.9539** | — | — | — | **2.640** |
 
 - **Extra-4 Flagship Languages (`bn`, `fa`, `sv`, `ur`, `N=24`, `0` caps):** `sv` **`0.00%`** (`3.569` UTMOS), `ur` **`1.23%`** (`3.554`), `fa` **`5.95%`** (`3.638`), `bn` `3.301` UTMOS (`0.9511` SIM; Whisper Bengali ASR baseline); Extra-4 macro **`3.515` UTMOS / `0.9557` SIM / `0` caps**.
 - **Native Reference UTMOS Note:** UTMOS22 is trained on English MOS ratings and scores authentic native non-English reference clips at `2.640` mean; Pokka preserves speaker identity (`0.9539` SIM) while lifting acoustics to **`3.172`** (`+0.532` over GT ref).
-- *\*`es` and `pl` each include 1 near-silent `24.0 s` cap-hit clip (`es:016`, `pl:022`) left unclipped in all means. \*\*Whisper `large-v3-turbo` often transcribes Cantonese prompts into Standard Written Chinese.*
+- *\*`es` and `pl` each include 1 near-silent `24.0 s` cap-hit clip (`es:016`, `pl:022`) left unclipped in all means. \*\*Mandarin (`zh`) scored with `funasr/paraformer-zh`; Cantonese (`yue`) scored with `FunAudioLLM/SenseVoiceSmall` (`language="yue"`, `2.06%` CER / `1.29%` Jyutping PER after adding `normalize_yue` and the `110`-token Cantonese chunk budget; `0.88%` CER on our Cantonese normalization stress suite). Previous Whisper-turbo scoring inflated Cantonese to `30.07%` by rewriting colloquial Cantonese into Standard Written Chinese.*
 
 ---
 

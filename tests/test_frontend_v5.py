@@ -446,6 +446,65 @@ def test_mandarin_polyphones_lightweight_and_g2pw_mock(fe: PokkaV5Frontend, monk
     assert out == ["<zh:shan>", "<zh:t4>", "<zh:tian>", "<zh:t2>", "<zh:fang>", "<zh:t1>"]
 
 
+def test_zh_and_yue_frontend_upgrades_and_parity(fe: PokkaV5Frontend):
+    # Mandarin spoken defaults (谁/长/得/脏/似/切/弹/嚼) + compounds + Rust/Python parity
+    def zh_pairs(text: str, *, force_python: bool = False) -> list[str]:
+        if force_python:
+            saved_native = fe._native_dir
+            fe._native_dir = None
+            try:
+                toks = tok_strs(fe, "zh", text)
+            finally:
+                fe._native_dir = saved_native
+        else:
+            toks = tok_strs(fe, "zh", text)
+        pairs, i = [], 0
+        while i < len(toks):
+            if (
+                toks[i].startswith("<zh:")
+                and i + 1 < len(toks)
+                and len(toks[i + 1]) == 7
+                and toks[i + 1].startswith("<zh:t")
+                and toks[i + 1][5].isdigit()
+            ):
+                pairs.append(toks[i][4:-1] + toks[i + 1][5:-1])
+                i += 2
+            else:
+                i += 1
+        return pairs
+
+    for sent, expected_sub in [
+        ("我的头发很长", ["hen3", "chang2"]),
+        ("动作练得特别狠", ["lian4", "de5"]),
+        ("这是谁白切的", ["shei2", "bai2", "qie1"]),
+        ("重新还鞘", ["chong2", "xin1", "huan2", "qiao4"]),
+        ("弹吉他", ["tan2", "ji2", "ta1"]),
+    ]:
+        rust_p = zh_pairs(sent, force_python=False)
+        py_p = zh_pairs(sent, force_python=True)
+        assert rust_p == py_p, f"Rust/Python mismatch on {sent!r}: {rust_p} vs {py_p}"
+        for tok in expected_sub:
+            assert tok in rust_p, f"Expected {tok!r} in {rust_p} for {sent!r}"
+
+    # Expanded Mandarin normalizer
+    assert normalize_text("2026/05/12 14:30，-5°C，¥1,200，占比1/3，我有2个苹果，第2个很大。", "zh") == (
+        "二零二六年五月十二日 十四点三十分，零下五摄氏度，一千二百元，占比三分之一，我有两个苹果，第二个很大。"
+    )
+    # Cantonese normalizer + HK colloquial d->啲 + Latin guard
+    assert normalize_text("展覽吸引咗300幾間參展商，包括11個國家，鼓勵員工多d搭車，睇3D電影。", "yue") == (
+        "展覽吸引咗三百幾間參展商，包括十一個國家，鼓勵員工多啲搭車，睇3D電影。"
+    )
+    assert normalize_text("有2個選擇，第2個平d，收HK$1,500，跌-2.5%。", "yue") == (
+        "有兩個選擇，第二個平啲，收一千五百港元，跌負百分之二點五。"
+    )
+    # Language-aware chunking cap prevents Cantonese 8s early-EOS cliff
+    from pokka.inference.synthesis import default_max_tokens_per_chunk
+
+    assert default_max_tokens_per_chunk("yue") == 110
+    assert default_max_tokens_per_chunk("zh") == 280
+    assert default_max_tokens_per_chunk("en") == 280
+
+
 def test_training_dropout_and_word_spans(fe: PokkaV5Frontend):
     # Full-sentence dropout returns raw BPE (zero <en:*> / <fr:*>, unstressed RU)
     en_raw = tok_strs(fe, "en", "Worcestershire sauce is wonderful.", variety="en-US", sent_drop_prob=1.0)

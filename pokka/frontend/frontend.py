@@ -863,9 +863,31 @@ class PokkaV5Frontend:
 
     # ---- Mandarin lightweight phrase-segmented pypinyin + offline g2pW ----
 
+    _ZH_SINGLE_OVERRIDES: dict[str, str] = {
+        "谁": "shei2",
+        "长": "chang2",
+        "得": "de5",
+        "脏": "zang1",
+        "似": "si4",
+        "切": "qie1",
+        "弹": "tan2",
+        "嚼": "jiao2",
+    }
+    _ZH_EXTRA_PHRASES: dict[str, list[str]] = {
+        "没还": ["mei2", "huan2"],
+        "还鞘": ["huan2", "qiao4"],
+        "还我": ["huan2", "wo3"],
+        "还你": ["huan2", "ni3"],
+        "还他": ["huan2", "ta1"],
+        "还她": ["huan2", "ta1"],
+        "白切": ["bai2", "qie1"],
+        "弹吉他": ["tan2", "ji2", "ta1"],
+    }
+
     def _zh_phrase_segment(self, span: str) -> list[str]:
         """Forward Maximum Matching segmentation using bundled zh_phrases + pypinyin fallback."""
         from pypinyin import Style, lazy_pinyin
+        from pypinyin.constants import PHRASES_DICT
 
         phrases = self._get_zh_phrases()
         max_len = self._zh_max_len
@@ -878,14 +900,44 @@ class PokkaV5Frontend:
             nonlocal unmatched_start
             if unmatched_start >= 0:
                 sub = span[unmatched_start:end]
-                out.extend(
-                    lazy_pinyin(
-                        sub,
-                        style=Style.TONE3,
-                        neutral_tone_with_five=True,
-                        errors=lambda s: list(s),
-                    )
-                )
+                k = 0
+                m = len(sub)
+                while k < m:
+                    hit = None
+                    for j in range(min(m, k + 4), k + 1, -1):
+                        cand = sub[k:j]
+                        if cand in self._ZH_EXTRA_PHRASES:
+                            hit = (j, self._ZH_EXTRA_PHRASES[cand])
+                            break
+                        if cand in PHRASES_DICT:
+                            py_list = lazy_pinyin(
+                                cand,
+                                style=Style.TONE3,
+                                neutral_tone_with_five=True,
+                                errors=lambda s: list(s),
+                            )
+                            if len(py_list) == j - k:
+                                hit = (j, py_list)
+                                break
+                    if hit is not None:
+                        j, py_list = hit
+                        out.extend(py_list)
+                        k = j
+                    else:
+                        ch = sub[k]
+                        ov = self._ZH_SINGLE_OVERRIDES.get(ch)
+                        if ov is not None:
+                            out.append(ov)
+                        else:
+                            out.extend(
+                                lazy_pinyin(
+                                    ch,
+                                    style=Style.TONE3,
+                                    neutral_tone_with_five=True,
+                                    errors=lambda s: list(s),
+                                )
+                            )
+                        k += 1
                 unmatched_start = -1
 
         while i < n:
