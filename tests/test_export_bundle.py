@@ -181,6 +181,7 @@ def test_export_bundle_and_rust_cpu_roundtrip(
     assert cfg["arch"]["rotary_dim_fraction"] == pytest.approx(rope_frac)
     assert cfg["arch"]["z_dim"] == z_dim
     assert cfg["quantization"]["bits"] == (4 if mode == "q4" else 8)
+    assert cfg["flow_quantization"] == {"bits": 8, "group_size": 64, "fused_adaln": True}
     assert cfg["mimi_encoder_only"] is True
     assert (pkg / "tokenizer-v5.json").is_file()
     assert (pkg / "frontend-pin.json").is_file()
@@ -191,6 +192,9 @@ def test_export_bundle_and_rust_cpu_roundtrip(
     assert not any(k.startswith(("mimi.decoder.", "mimi.upsample.", "mimi.quantizer.")) for k in saved_keys)
     assert any(k.startswith("mimi.encoder.") for k in saved_keys)
     assert any(k.startswith("vocos.") for k in saved_keys)
+    assert "flow_lm.flow_net.t_const" in saved_keys
+    assert "flow_lm.flow_net.fused_adaln.weight" in saved_keys
+    assert "flow_lm.flow_net.fused_adaln.scales" in saved_keys
 
     eng = PokkaEngine(str(pkg), q8_flow=True, load_frontend=False, backend="cpu")
     rng = np.random.default_rng(7)
@@ -456,3 +460,59 @@ def test_export_web_bundle_native_mini_1_1_and_1_0_compat(
     assert len(pcm) == 6 * 1920
     assert np.isfinite(pcm).all()
     assert stats["steps"] == 6
+
+
+def test_export_bundle_flow_mode_fp32_opt_in_and_upgrade(tmp_path: Path) -> None:
+    ckpt = tmp_path / "toy_flow.safetensors"
+    _build_and_save_toy_ckpt(
+        ckpt,
+        d_model=128,
+        num_heads=2,
+        num_kv_heads=2,
+        num_layers=2,
+        dim_ff=384,
+        z_dim=None,
+        n_bins=12160,
+        rotary_dim_fraction=1.0,
+        four_norm=True,
+        prefix_lm=True,
+        seed=31,
+    )
+    voc_st = _save_toy_vocos(tmp_path / "vocos.safetensors")
+
+    pkg_fp32 = export_bundle(
+        tmp_path / "pkg_flow_fp32",
+        checkpoint=ckpt,
+        mode="q8",
+        flow_mode="fp32",
+        vocos_path=voc_st,
+        vocos_mode="q8",
+        tokenizer_path=V5_TOKENIZER_PATH,
+    )
+    cfg_fp32 = json.loads((pkg_fp32 / "config.json").read_text())
+    w_fp32 = load_np(str(pkg_fp32 / "model.safetensors"))
+    assert "flow_quantization" not in cfg_fp32
+    assert "flow_lm.flow_net.time_embed.0.freqs" in w_fp32
+    assert "flow_lm.flow_net.fused_adaln.weight" not in w_fp32
+
+    # Upgrade an existing FP32-flow bundle to Q8_64 in-place via from_bundle + flow_mode="q8"
+    pkg_upgraded = export_bundle(
+        tmp_path / "pkg_flow_q8_upgraded",
+        from_bundle=pkg_fp32,
+        flow_mode="q8",
+        tokenizer_path=V5_TOKENIZER_PATH,
+    )
+    # Direct checkpoint export with default flow_mode="q8" must match the upgraded bundle bit-for-bit
+    pkg_direct = export_bundle(
+        tmp_path / "pkg_flow_q8_direct",
+        checkpoint=ckpt,
+        mode="q8",
+        vocos_path=voc_st,
+        vocos_mode="q8",
+        tokenizer_path=V5_TOKENIZER_PATH,
+    )
+    w_up = load_np(str(pkg_upgraded / "model.safetensors"))
+    w_dir = load_np(str(pkg_direct / "model.safetensors"))
+    assert set(w_up.keys()) == set(w_dir.keys())
+    for k in w_dir:
+        np.testing.assert_array_equal(w_up[k], w_dir[k])

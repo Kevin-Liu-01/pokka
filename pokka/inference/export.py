@@ -186,6 +186,110 @@ def dequantize_affine(
     return (q.astype(np.float32) * sc + bi).reshape(out_dim, in_dim)
 
 
+def eval_time_embed_np(tensors: dict[str, np.ndarray], prefix: str, t_val: float) -> np.ndarray:
+    """Evaluate a FlowNet sinusoidal time-embedding MLP at scalar `t_val` in float32."""
+    freqs = tensors[f"{prefix}.freqs"].astype(np.float32)
+    args = t_val * freqs
+    emb = np.concatenate([np.cos(args), np.sin(args)], axis=0)
+    w0 = tensors[f"{prefix}.mlp.0.weight"].astype(np.float32)
+    b0 = tensors[f"{prefix}.mlp.0.bias"].astype(np.float32)
+    h = emb @ w0.T + b0
+    h = h / (1.0 + np.exp(-h))  # SiLU
+    w2 = tensors[f"{prefix}.mlp.2.weight"].astype(np.float32)
+    b2 = tensors[f"{prefix}.mlp.2.bias"].astype(np.float32)
+    out = h @ w2.T + b2
+    alpha = tensors[f"{prefix}.mlp.3.alpha"].astype(np.float32)
+    var = float(np.var(out, ddof=1))
+    return (out * alpha / np.sqrt(var + 1e-5)).astype(np.float32)
+
+
+def _quantize_flow_q8(
+    w_f32: np.ndarray,
+    *,
+    group_size: int = 64,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    wq, scales, biases = quantize_affine(
+        w_f32.astype(np.float32, copy=False),
+        group_size=group_size,
+        bits=8,
+    )
+    return (
+        wq,
+        np.ascontiguousarray(scales.astype(np.float16)),
+        np.ascontiguousarray(biases.astype(np.float16)),
+    )
+
+
+def quantize_flow_net_q8(
+    tensors: dict[str, np.ndarray],
+    *,
+    flow_depth: int,
+    group_size: int = 64,
+) -> dict[str, np.ndarray]:
+    """Pre-fuse `time_embed` + `adaLN_modulation` and quantize FlowNet matmuls to Q8_64.
+
+    Idempotent: if `flow_lm.flow_net.fused_adaln.weight` is already present, returns the
+    existing `flow_lm.flow_net.*` tensors unchanged.
+    """
+    p = "flow_lm.flow_net"
+    flow_src = {k: v for k, v in tensors.items() if k.startswith(f"{p}.")}
+    if f"{p}.fused_adaln.weight" in flow_src:
+        return {k: np.ascontiguousarray(v) for k, v in flow_src.items()}
+
+    out: dict[str, np.ndarray] = {}
+    skip_keys: set[str] = set()
+
+    # 1. Precompute 1-step LSD time embedding constant: 0.5 * (time_embed[0](0) + time_embed[1](1))
+    t0 = eval_time_embed_np(flow_src, f"{p}.time_embed.0", 0.0)
+    t1 = eval_time_embed_np(flow_src, f"{p}.time_embed.1", 1.0)
+    out[f"{p}.t_const"] = np.ascontiguousarray((0.5 * (t0 + t1)).astype(np.float32))
+    skip_keys.update(
+        k for k in flow_src if k.startswith(f"{p}.time_embed.") or ".adaLN_modulation." in k
+    )
+
+    # 2. Pre-fuse (depth + 1) adaLN_modulation projections and quantize to Q8_64
+    ada_prefixes = [f"{p}.res_blocks.{i}.adaLN_modulation.1" for i in range(flow_depth)] + [
+        f"{p}.final_layer.adaLN_modulation.1"
+    ]
+    w_ada = np.concatenate([flow_src[f"{k}.weight"].astype(np.float32) for k in ada_prefixes], axis=0)
+    b_ada = np.concatenate([flow_src[f"{k}.bias"].astype(np.float32) for k in ada_prefixes], axis=0)
+    if w_ada.ndim == 2 and w_ada.shape[1] % group_size == 0:
+        wq, sc, qb = _quantize_flow_q8(w_ada, group_size=group_size)
+        out[f"{p}.fused_adaln.weight"] = wq
+        out[f"{p}.fused_adaln.scales"] = sc
+        out[f"{p}.fused_adaln.biases"] = qb
+        out[f"{p}.fused_adaln.bias"] = np.ascontiguousarray(b_ada.astype(np.float16))
+    else:
+        out[f"{p}.fused_adaln.weight"] = np.ascontiguousarray(w_ada)
+        out[f"{p}.fused_adaln.bias"] = np.ascontiguousarray(b_ada)
+
+    # 3. Quantize cond_embed and res_blocks.*.mlp.{0,2} to Q8_64
+    q8_targets = [f"{p}.cond_embed"] + [
+        f"{p}.res_blocks.{i}.mlp.{j}" for i in range(flow_depth) for j in (0, 2)
+    ]
+    for pref in q8_targets:
+        wk = f"{pref}.weight"
+        bk = f"{pref}.bias"
+        if wk in flow_src:
+            w = flow_src[wk].astype(np.float32)
+            if w.ndim == 2 and w.shape[1] % group_size == 0:
+                wq, sc, qb = _quantize_flow_q8(w, group_size=group_size)
+                out[f"{pref}.weight"] = wq
+                out[f"{pref}.scales"] = sc
+                out[f"{pref}.biases"] = qb
+                if bk in flow_src:
+                    out[bk] = np.ascontiguousarray(flow_src[bk].astype(np.float16))
+                    skip_keys.add(bk)
+                skip_keys.add(wk)
+
+    # 4. Copy remaining small FlowNet tensors (input_proj, final_layer.linear, in_ln) as-is
+    for k, v in flow_src.items():
+        if k not in skip_keys:
+            out[k] = np.ascontiguousarray(v)
+
+    return out
+
+
 def _seanet_name_map(prefix: str, ratios: list[int], n_res: int, encoder: bool) -> dict[str, str]:
     names = {f"{prefix}.model.0": f"{prefix}.init_conv1d"}
     idx = 1
@@ -502,6 +606,7 @@ def export_bundle(
     mode: str = "q4",
     mimi_fp16: bool = True,
     flow_fp16: bool = False,
+    flow_mode: str | None = None,
     group_size: int = 64,
     frames_per_step: int | None = None,
     rotary_dim_fraction: float | None = None,
@@ -524,17 +629,26 @@ def export_bundle(
 
     Produces 100% format-compatible `model.safetensors`, `config.json`, tokenizer, frontend assets,
     and voices with zero MLX dependency.
+
+    When `flow_mode` is omitted for checkpoint exports:
+      - `flow_fp16=True` exports dense FP16 `flow_net`
+      - quantized `mode` (`q8`/`q6`/`q4`) pre-fuses and quantizes `flow_net` to `Q8_64` (-63 MB)
+      - `fp32`/`fp16` keeps dense FP32 `flow_net`
+    Pass `flow_mode="fp32"` to explicitly keep unfused FP32 `flow_net` in a quantized bundle.
     """
     if (checkpoint is None) == (from_bundle is None):
         raise ValueError("Specify exactly one of `checkpoint` or `from_bundle`.")
     if mode not in ("fp32", "fp16", "q8", "q6", "q4"):
         raise ValueError(f"Unsupported mode: {mode!r}")
+    if flow_mode is not None and flow_mode not in ("q8", "fp32", "fp16"):
+        raise ValueError(f"Unsupported flow_mode: {flow_mode!r}")
 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
 
     weights: dict[str, np.ndarray] = {}
     vocos_meta: dict[str, Any] | None = None
+    eff_flow_quant: dict[str, Any] | None = None
 
     if from_bundle is not None:
         src = Path(from_bundle)
@@ -553,7 +667,40 @@ def export_bundle(
                 continue
             if drop_mimi_decoder and k.startswith(_MIMI_DECODER_PREFIXES):
                 continue
+            if flow_mode is not None and k.startswith("flow_lm.flow_net."):
+                continue
             weights[k] = np.ascontiguousarray(v)
+
+        if flow_mode == "q8":
+            weights.update(
+                quantize_flow_net_q8(
+                    src_weights,
+                    flow_depth=int(arch["flow_depth"]),
+                    group_size=group_size,
+                )
+            )
+            eff_flow_fp16 = False
+            eff_flow_quant = {"bits": 8, "group_size": int(group_size), "fused_adaln": True}
+        elif flow_mode in ("fp32", "fp16"):
+            if "flow_lm.flow_net.fused_adaln.weight" in src_weights:
+                raise ValueError(
+                    "Cannot convert pre-fused Q8 flow_net back to dense FP32/FP16 from a bundle; "
+                    "re-export from the PyTorch checkpoint."
+                )
+            for k, v in src_weights.items():
+                if not k.startswith("flow_lm.flow_net."):
+                    continue
+                arr = v.astype(np.float16) if (flow_mode == "fp16" and v.dtype == np.float32) else v
+                weights[k] = np.ascontiguousarray(arr)
+            eff_flow_fp16 = flow_mode == "fp16"
+            eff_flow_quant = None
+        else:
+            eff_flow_fp16 = bool(src_cfg.get("flow_fp16", flow_fp16))
+            eff_flow_quant = (
+                dict(src_cfg["flow_quantization"])
+                if src_cfg.get("flow_quantization") is not None
+                else None
+            )
 
         if vocos_path is None:
             vocos_meta = dict(src_cfg["vocos"]) if src_cfg.get("vocos") is not None else None
@@ -570,7 +717,6 @@ def export_bundle(
             "float16" if eff_mode in ("fp16", "q8", "q6", "q4") else "float32",
         )
         eff_mimi_fp16 = bool(src_cfg.get("mimi_fp16", mimi_fp16))
-        eff_flow_fp16 = bool(src_cfg.get("flow_fp16", flow_fp16))
         eff_mimi_enc_only = bool(src_cfg.get("mimi_encoder_only", False)) or bool(drop_mimi_decoder)
         if eff_mimi_enc_only and vocos_meta is None:
             raise ValueError("Cannot drop Mimi decoder without an attached Vocos vocoder.")
@@ -596,13 +742,37 @@ def export_bundle(
 
         cast_lm_fp16 = mode in ("fp16", "q8", "q6", "q4")
         bits = _MODE_BITS.get(mode)
+        if flow_mode is not None:
+            eff_flow_mode = flow_mode
+        elif flow_fp16:
+            eff_flow_mode = "fp16"
+        elif mode in _MODE_BITS:
+            eff_flow_mode = "q8"
+        else:
+            eff_flow_mode = "fp32"
+
+        if eff_flow_mode == "q8":
+            weights.update(
+                quantize_flow_net_q8(
+                    raw,
+                    flow_depth=int(arch["flow_depth"]),
+                    group_size=group_size,
+                )
+            )
+            eff_flow_fp16 = False
+            eff_flow_quant = {"bits": 8, "group_size": int(group_size), "fused_adaln": True}
+        else:
+            eff_flow_fp16 = eff_flow_mode == "fp16"
+            eff_flow_quant = None
 
         for k, v in raw.items():
             if not k.startswith("flow_lm."):
                 continue
             arr = v
             if k.startswith("flow_lm.flow_net."):
-                if flow_fp16 and arr.dtype == np.float32:
+                if eff_flow_mode == "q8":
+                    continue
+                if eff_flow_fp16 and arr.dtype == np.float32:
                     arr = arr.astype(np.float16)
                 weights[k] = np.ascontiguousarray(arr)
                 continue
@@ -641,7 +811,6 @@ def export_bundle(
         )
         eff_compute_dtype = "float16" if cast_lm_fp16 else "float32"
         eff_mimi_fp16 = bool(mimi_fp16)
-        eff_flow_fp16 = bool(flow_fp16)
         eff_mimi_enc_only = bool(drop_mimi_decoder)
 
     save_safetensors_np(weights, str(out / "model.safetensors"))
@@ -697,6 +866,8 @@ def export_bundle(
         "tokenizer_file": tok_name,
         "frontend_pin_file": frontend_pin_file,
     }
+    if eff_flow_quant is not None:
+        cfg["flow_quantization"] = eff_flow_quant
     if assets_dirname is not None:
         cfg["frontend_assets_dir"] = assets_dirname
     if voices_dirname is not None:

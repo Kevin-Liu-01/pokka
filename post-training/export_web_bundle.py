@@ -22,7 +22,7 @@ import numpy as np
 from safetensors import safe_open
 from safetensors.numpy import save_file
 
-from pokka.inference.export import quantize_affine
+from pokka.inference.export import eval_time_embed_np, quantize_affine, quantize_flow_net_q8
 
 
 def quantize_q8_64(w_f32: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -33,22 +33,6 @@ def quantize_q8_64(w_f32: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarra
         np.ascontiguousarray(scales.astype(np.float16)),
         np.ascontiguousarray(biases.astype(np.float16)),
     )
-
-
-def eval_time_embed_np(tensors: dict[str, np.ndarray], prefix: str, t_val: float) -> np.ndarray:
-    freqs = tensors[f"{prefix}.freqs"].astype(np.float32)
-    args = t_val * freqs
-    emb = np.concatenate([np.cos(args), np.sin(args)], axis=0)
-    w0 = tensors[f"{prefix}.mlp.0.weight"].astype(np.float32)
-    b0 = tensors[f"{prefix}.mlp.0.bias"].astype(np.float32)
-    h = emb @ w0.T + b0
-    h = h / (1.0 + np.exp(-h))  # SiLU
-    w2 = tensors[f"{prefix}.mlp.2.weight"].astype(np.float32)
-    b2 = tensors[f"{prefix}.mlp.2.bias"].astype(np.float32)
-    out = h @ w2.T + b2
-    alpha = tensors[f"{prefix}.mlp.3.alpha"].astype(np.float32)
-    var = float(np.var(out, ddof=1))
-    return (out * alpha / np.sqrt(var + 1e-5)).astype(np.float32)
 
 
 def export_web_bundle(src_dir: Path, dst_dir: Path, keep_all_dicts: bool = False) -> None:
@@ -63,51 +47,11 @@ def export_web_bundle(src_dir: Path, dst_dir: Path, keep_all_dicts: bool = False
                 continue
             raw[k] = f.get_tensor(k)
 
-    out_tensors: dict[str, np.ndarray] = {}
-    skip_keys: set[str] = set()
-
-    # 1. Precompute t_const
-    p = "flow_lm.flow_net"
-    t0 = eval_time_embed_np(raw, f"{p}.time_embed.0", 0.0)
-    t1 = eval_time_embed_np(raw, f"{p}.time_embed.1", 1.0)
-    out_tensors[f"{p}.t_const"] = (0.5 * (t0 + t1)).astype(np.float32)
-    skip_keys.update(k for k in raw if k.startswith(f"{p}.time_embed.") or ".adaLN_modulation." in k)
-
-    # 2. Pre-fuse 7-in-1 adaLN_modulation and quantize to Q8_64
-    ada_prefixes = [f"{p}.res_blocks.{i}.adaLN_modulation.1" for i in range(depth)] + [
-        f"{p}.final_layer.adaLN_modulation.1"
-    ]
-    w_ada = np.concatenate([raw[f"{k}.weight"].astype(np.float32) for k in ada_prefixes], axis=0)
-    b_ada = np.concatenate([raw[f"{k}.bias"].astype(np.float32) for k in ada_prefixes], axis=0)
-    wq, sc, qb = quantize_q8_64(w_ada)
-    out_tensors[f"{p}.fused_adaln.weight"] = wq
-    out_tensors[f"{p}.fused_adaln.scales"] = sc
-    out_tensors[f"{p}.fused_adaln.biases"] = qb
-    out_tensors[f"{p}.fused_adaln.bias"] = b_ada.astype(np.float16)
-
-    # 3. Quantize cond_embed and res_blocks.*.mlp.{0,2} to Q8_64
-    q8_targets = [f"{p}.cond_embed"] + [
-        f"{p}.res_blocks.{i}.mlp.{j}" for i in range(depth) for j in (0, 2)
-    ]
-    for pref in q8_targets:
-        wk = f"{pref}.weight"
-        bk = f"{pref}.bias"
-        if wk in raw:
-            w = raw[wk].astype(np.float32)
-            if w.ndim == 2 and w.shape[1] % 64 == 0:
-                wq, sc, qb = quantize_q8_64(w)
-                out_tensors[f"{pref}.weight"] = wq
-                out_tensors[f"{pref}.scales"] = sc
-                out_tensors[f"{pref}.biases"] = qb
-                if bk in raw:
-                    out_tensors[bk] = raw[bk].astype(np.float16)
-                    skip_keys.add(bk)
-                skip_keys.add(wk)
-
-    # 4. Copy remaining tensors as-is
-    for k, v in raw.items():
-        if k not in skip_keys:
-            out_tensors[k] = v
+    # Pre-fuse + Q8_64 quantize flow_net (idempotent if src bundle already stores Q8_64 flow_net)
+    out_tensors: dict[str, np.ndarray] = {
+        k: v for k, v in raw.items() if not k.startswith("flow_lm.flow_net.")
+    }
+    out_tensors.update(quantize_flow_net_q8(raw, flow_depth=depth, group_size=64))
 
     save_file(out_tensors, str(dst_dir / "model.safetensors"))
 

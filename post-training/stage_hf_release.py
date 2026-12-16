@@ -16,8 +16,8 @@ Directory layout:
   ├── pokka-vocos/              # Standalone streaming Pokka Vocos Mimi vocoder (115 MB FP32 + config.json)
   ├── pokka-pytorch/            # Pokka 1.0 (421M, cfg=1.7 B=1) PyTorch FP32 (1.68 GB) + model.yaml
   ├── pokka-mini-pytorch/       # Pokka Mini 1.0 (91M native, cfg=1.9 B=1) PyTorch FP32 (440 MB) + model_mini.yaml
-  ├── pokka-q8/                 # Self-contained Q8 Pokka 1.0 bundle (561 MB, 25 langs, 40 voices)
-  ├── pokka-mini-q8/            # Self-contained Q8 Pokka Mini 1.0 bundle (225 MB, 15 langs, 30 voices)
+  ├── pokka-q8/                 # Self-contained Q8 Pokka 1.0 bundle (497 MB, 25 langs, 40 voices)
+  ├── pokka-mini-q8/            # Self-contained Q8 Pokka Mini 1.0 bundle (162 MB, 15 langs, 30 voices)
   └── pokka-mini-web/           # Slim Pokka Mini 1.0 bundle for Rust CPU, WebGPU & browser WASM (143 MB)
 """
 

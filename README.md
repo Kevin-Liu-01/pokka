@@ -2,13 +2,13 @@
 
 **Pokka** is a compact, fast, streaming multilingual text-to-speech family covering **25 languages** with **zero-shot voice cloning** and **40 built-in studio voices**, powered by a single unified **Rust runtime** (native Metal, WebGPU, CPU SIMD, and browser WASM — zero PyTorch or MLX inference dependency).
 
-**Pokka 1.0** ships in two Q8 tiers — **Pokka** (`421M`, all 25 languages, `561 MB` Q8) and **Pokka Mini** (`91M` backbone / `120M` with vocoder, top 15 languages, `225 MB` Q8 / `143 MB` web slim) — alongside canonical **PyTorch FP32** checkpoints and a standalone streaming **Pokka Vocos** vocoder for Kyutai Mimi latents on HuggingFace ([`bgub/pokka`](https://huggingface.co/bgub/pokka)).
+**Pokka 1.0** ships in two Q8 tiers — **Pokka** (`421M`, all 25 languages, `497 MB` Q8) and **Pokka Mini** (`91M` backbone / `120M` with vocoder, top 15 languages, `162 MB` Q8 / `143 MB` web slim) — alongside canonical **PyTorch FP32** checkpoints and a standalone streaming **Pokka Vocos** vocoder for Kyutai Mimi latents on HuggingFace ([`bgub/pokka`](https://huggingface.co/bgub/pokka)).
 
 🎧 **Listen to live samples & blind comparisons:** [**pokka.bgub.dev**](https://pokka.bgub.dev)
 
 ## Why use Pokka?
 
-- **Lightweight & self-contained:** `225 MB` (**Pokka Mini**) or `561 MB` (**Pokka**) on disk includes the Q8 transformer, FP32 flow head, Q8 **Pokka Vocos** vocoder, FP16 Mimi voice encoder, tokenizer, pure-Rust English POS heteronym tagger, pronunciation dictionaries, and built-in studio voices. Zero cloud calls, zero PyTorch or MLX dependency for inference.
+- **Lightweight & self-contained:** `162 MB` (**Pokka Mini**) or `497 MB` (**Pokka**) on disk includes the Q8 transformer, pre-fused `Q8_64` flow head, Q8 **Pokka Vocos** vocoder, FP16 Mimi voice encoder, tokenizer, pure-Rust English POS heteronym tagger, pronunciation dictionaries, and built-in studio voices. Zero cloud calls, zero PyTorch or MLX dependency for inference.
 - **Ultra-fast with low-latency streaming:** On an Apple M4 Pro, **Pokka Mini runs at `75.4×` real-time (`15.1 ms` TTFA; `78.5×` / `8.7 ms` on paragraphs)** on Metal and **`39.7×` real-time** on pure-Rust CPU; **Pokka runs at `24.6×` real-time (`35.5 ms` TTFA)** on Metal and **`9.7×` real-time** on pure-Rust CPU — plus **`17.6×` RT WebGPU** and in-browser **WASM SIMD128** (`143 MB` slim bundle).
 - **Strong multilingual & zero-shot quality:** `4.325` EN Studio UTMOS22 (`11.85 dB` Praat HNR, `12.25 ¢` pitch curvature), `2.86%` 21-language MiniMax macro error (`2.62%` on Shared-14 with `0` cap-hits on Pokka Mini; `2.06%` Cantonese CER / `1.29%` Jyutping PER), and `1.40%` Seed-TTS-Eval EN WER (`2.22–2.65%` ZH CER via official `paraformer-zh`) across 400 unseen speakers.
 - **Clean, zero-GPL pronunciation frontend:** Covers 25 languages (including `en-US` / `en-GB` / `en-AU`, `pt-BR` / `pt-PT`, and 5 Arabic varieties) with deterministic text normalization (numbers, currencies, calendar dates, unit codes, abbreviations), a built-in `1.29 MB` Averaged Perceptron English POS tagger (`98.9%` heteronym accuracy across 731 Misaki heteronyms, `0.005 ms` Rust overhead), and phonetic/stress rules.
@@ -41,7 +41,7 @@ Pass a local directory or download a bundle directly from `bgub/pokka`:
 import soundfile as sf
 from pokka import PokkaTTS
 
-# Downloads just pokka-q8/ (561 MB); use variant="mini" for Pokka Mini (225 MB, 75x RT)
+# Downloads just pokka-q8/ (497 MB); use variant="mini" for Pokka Mini (162 MB, 75x RT)
 tts = PokkaTTS.from_pretrained("bgub/pokka", variant="pokka")
 
 # Use a built-in studio voice (by ID, language, or variety like "en-GB" / "en-AU")
@@ -73,10 +73,10 @@ with sf.SoundFile("stream.wav", "w", samplerate=tts.SAMPLE_RATE, channels=1) as 
 Or download a bundle explicitly with `huggingface-cli`:
 
 ```bash
-# Pokka (25 languages, 561 MB)
+# Pokka (25 languages, 497 MB)
 huggingface-cli download bgub/pokka --include "pokka-q8/*" --local-dir ./weights
 
-# Or Pokka Mini (15 languages, 225 MB, 75x RT Metal / 40x RT CPU)
+# Or Pokka Mini (15 languages, 162 MB, 75x RT Metal / 40x RT CPU)
 huggingface-cli download bgub/pokka --include "pokka-mini-q8/*" --local-dir ./weights
 
 # Or slim WebGPU/WASM/CPU bundle (15 languages, 143 MB)
@@ -87,8 +87,8 @@ huggingface-cli download bgub/pokka --include "pokka-mini-web/*" --local-dir ./w
 
 | Subfolder | Format | Size | Languages | Notes |
 |---|---|---:|---|---|
-| `pokka-q8/` | Q8 + Pokka Vocos Q8 | **561 MB** | All **25** | Best quality (`24.6× RT` Metal / `9.7× RT` CPU, `35.5 ms` TTFA, 40 voices) |
-| `pokka-mini-q8/` | Q8 + Pokka Vocos Q8 | **225 MB** | Top **15** | Fastest (`75.4× RT` Metal / `39.7× RT` CPU, `15.1 ms` TTFA, 30 voices) |
+| `pokka-q8/` | Q8 + Pokka Vocos Q8 | **497 MB** | All **25** | Best quality (`24.6× RT` Metal / `9.7× RT` CPU, `35.5 ms` TTFA, 40 voices) |
+| `pokka-mini-q8/` | Q8 + Pokka Vocos Q8 | **162 MB** | Top **15** | Fastest (`75.4× RT` Metal / `39.7× RT` CPU, `15.1 ms` TTFA, 30 voices) |
 | `pokka-mini-web/` | Slim Q8 + Pokka Vocos Q8 | **143 MB** | Top **15** | Portable CPU (`40.2× RT`), WebGPU (`17.6× RT`), & browser WASM bundle (no Mimi enc) |
 | `pokka-pytorch/` | PyTorch FP32 | **1.68 GB** | All **25** | Canonical 421M weights for CUDA/CPU inference, fine-tuning, custom Q4/Q8 export |
 | `pokka-mini-pytorch/` | PyTorch FP32 | **440 MB** | Top **15** | Canonical 91M Pokka Mini weights for CUDA/CPU inference & custom export |
@@ -100,8 +100,8 @@ huggingface-cli download bgub/pokka --include "pokka-mini-web/*" --local-dir ./w
 
 | Model | Size | Languages | Voice Cloning | M4 TTFA (`3-sent`) | M4 Metal / CPU Speed | EN Studio (`N=50`) WER / UTMOS | Seed-TTS-Eval (`200+200`) EN WER / WavLM SIM | MiniMax Shared-14 (`N=700`) / All-21 Macro Error |
 |---|---:|---:|:---:|---:|---:|---:|---:|---:|
-| **Pokka (`pokka-q8`)** | 561 MB | **25** | **Yes** (`7.6 ms`) | **37.0 ms** | **24.6×** / **9.7× RT** | 1.32% *(0.81% prose)* / **4.325** | **1.40%** / **0.9338** | 3.16% / **2.86%** |
-| **Pokka Mini (`pokka-mini-q8`)** | **225 MB** | **15** | **Yes** (`7.6 ms`) | **8.7 ms** | **75.4×** / **39.7× RT** | 1.20% *(0.54% prose)* / **4.061** | **1.49%** / 0.9238 | **2.62%** *(0 caps)* / — |
+| **Pokka (`pokka-q8`)** | **497 MB** | **25** | **Yes** (`7.6 ms`) | **37.0 ms** | **24.6×** / **9.7× RT** | 1.32% *(0.81% prose)* / **4.325** | **1.40%** / **0.9338** | 3.16% / **2.86%** |
+| **Pokka Mini (`pokka-mini-q8`)** | **162 MB** | **15** | **Yes** (`7.6 ms`) | **8.7 ms** | **75.4×** / **39.7× RT** | 1.20% *(0.54% prose)* / **4.061** | **1.49%** / 0.9238 | **2.62%** *(0 caps)* / — |
 | **Pokka Mini Web (`pokka-mini-web`)** | **143 MB** | **15** | Presets | **8.3 ms** | **72.4×** / **40.2× RT** | **1.08%** *(0.40% prose)* / **4.027** | — | — |
 | **Kokoro-82M (MLX BF16)** | 355 MB\* | 8 | No | 532.8 ms | 32.5× / 13.6× RT | **0.84%** *(0.67% prose)* / **4.398** | 1.91% / N/A | N/A *(8 langs)* |
 

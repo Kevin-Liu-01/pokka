@@ -1,7 +1,7 @@
 """Export any Pokka checkpoint (Flagship 421M or Mini 12L/8L) into a self-contained bundle.
 
 Bundles into one directory (zero MLX dependency; pure NumPy/PyTorch export):
-  - `model.safetensors`: quantized transformer (q4/q6/q8/fp16/fp32) + fp32/fp16 flow_net + Q8 Vocos + encoder-only Mimi FP16
+  - `model.safetensors`: quantized transformer (q4/q6/q8/fp16/fp32) + pre-fused Q8_64 flow_net (or fp32/fp16) + Q8 Vocos + encoder-only Mimi FP16
   - `config.json`: full architecture, quantization, Vocos, and default generation parameters
   - `tokenizer-v5.json`: 12,160-token unified v5 tokenizer
   - `frontend-pin.json` + `assets/*.json.gz`: unified EN/FR/RU/AR/CJK frontend dictionaries
@@ -44,6 +44,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--vocos-mode", choices=["fp32", "fp16", "q8"], default="q8")
     p.add_argument("--mimi-fp16", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--flow-fp16", action=argparse.BooleanOptionalAction, default=False)
+    p.add_argument(
+        "--flow-mode",
+        choices=["auto", "q8", "fp32", "fp16"],
+        default="auto",
+        help="FlowNet weight format ('auto' uses pre-fused Q8_64 for q4/q6/q8 bundles and preserves source on --from-bundle)",
+    )
     p.add_argument("--drop-mimi-decoder", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--default-cfg", type=float, default=1.0)
     p.add_argument(
@@ -90,6 +96,7 @@ def main(argv: list[str] | None = None) -> None:
         mode=args.mode,
         mimi_fp16=args.mimi_fp16,
         flow_fp16=args.flow_fp16,
+        flow_mode=None if args.flow_mode == "auto" else args.flow_mode,
         rotary_dim_fraction=args.rotary_dim_fraction,
         model_config=args.model_config,
         tokenizer_path=V5_TOKENIZER_PATH,

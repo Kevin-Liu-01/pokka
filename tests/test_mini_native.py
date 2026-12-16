@@ -414,7 +414,11 @@ def test_native_mini_export_and_rust_cpu_compatibility(tmp_path: Path):
     assert cfg["arch"]["d_model"] == 640
     assert cfg["arch"]["flow_dim"] == 768
     assert weights["flow_lm.out_eos.weight"].shape == (1, 640)
-    assert weights["flow_lm.flow_net.cond_embed.weight"].shape == (768, 640)
+    assert cfg["flow_quantization"] == {"bits": 8, "group_size": 64, "fused_adaln": True}
+    assert weights["flow_lm.flow_net.cond_embed.weight"].shape == (768, 160)
+    assert weights["flow_lm.flow_net.cond_embed.scales"].shape == (768, 10)
+    assert "flow_lm.flow_net.t_const" in weights
+    assert "flow_lm.flow_net.fused_adaln.weight" in weights
 
     # Rust CPU load + 4-step decode via pokka._native (no GPU).
     eng = PokkaEngine(str(pkg_dir), q8_flow=True, load_frontend=False, backend="cpu")

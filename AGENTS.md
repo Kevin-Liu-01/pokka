@@ -30,7 +30,7 @@ Pokka 1.0 is a 25-language multilingual TTS family built on continuous 32-dim Mi
    - Passing `> 400–600` text tokens in a single unchunked `generate()` call risks skipping words near the start of Sentence 1.
    - `split_text_for_tts(..., max_tokens=280, min_tokens_per_chunk=25)` protects abbreviations (`Dr.`), decimals/currency (`$1,482.50`), and multilingual punctuation (`。！？؟।`) for clean chunk boundaries and constant low TTFA.
 2. **Prefix-LM invariant:** `x_bos` (step 0) is ALWAYS in the **causal audio region**, never inside the bidirectional prefix.
-3. **Optimal bundle settings (Pokka 1.0):** `mode="q8"` for both Flagship (`pokka-q8`, `561 MB`) and Pokka Mini (`pokka-mini-q8`, `225 MB`), `mimi_fp16=True`, `flow_fp16=False`, `vocos_mode="q8"`, `drop_mimi_decoder=True`, and `mimi_chunk_frames=4`. Optional `mode="q4"` Flagship export (`377 MB`) remains supported via `post-training/export_bundle.py`.
+3. **Optimal bundle settings (Pokka 1.0):** `mode="q8"` for both Flagship (`pokka-q8`, `497 MB`) and Pokka Mini (`pokka-mini-q8`, `162 MB`), `mimi_fp16=True`, pre-fused `Q8_64` `flow_net` (default `flow_mode="q8"` for quantized modes; `flow_mode="fp32"` opt-in), `vocos_mode="q8"`, `drop_mimi_decoder=True`, and `mimi_chunk_frames=4`. Optional `mode="q4"` Flagship export (`312 MB`) remains supported via `post-training/export_bundle.py`.
 4. **Self-contained bundle export:** Use `post-training/export_bundle.py` (wraps `pokka.inference.export.export_bundle`; pure NumPy/PyTorch, zero MLX dependency) and `post-training/export_web_bundle.py` for the slim WebGPU/WASM bundle.
 
 ## Slurm & Repo Conventions
