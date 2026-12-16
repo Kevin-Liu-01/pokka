@@ -7,7 +7,24 @@ name = "pokka-tts"
 version = "1.0.0"
 description = "Pokka: compact, fast, streaming 25-language TTS on continuous Mimi latents"
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Ben Gubler" }]
+keywords = ["tts", "text-to-speech", "speech-synthesis", "multilingual", "voice-cloning", "rust", "metal", "webgpu"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: MacOS :: MacOS X",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Rust",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 requires-python = ">=3.12"
 dependencies = [
     "huggingface-hub>=0.25",
@@ -19,6 +36,15 @@ dependencies = [
     "soundfile>=0.12",
     "tokenizers>=0.20",
 ]
+
+[project.urls]
+Homepage = "https://pokka.bgub.dev"
+Repository = "https://github.com/bgub/pokka"
+Documentation = "https://github.com/bgub/pokka/tree/main/docs"
+Models = "https://huggingface.co/bgub/pokka"
+
+[project.scripts]
+pokka = "pokka.cli:main"
 
 [project.optional-dependencies]
 cjk = [

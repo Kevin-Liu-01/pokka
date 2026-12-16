@@ -1,4 +1,4 @@
-name: Python wheels
+name: Python wheels & PyPI release
 
 on:
   workflow_dispatch:
@@ -6,7 +6,6 @@ on:
     paths:
       - "rust/**"
       - "pokka/**"
-      - "pokka_rs/**"
       - "tests/**"
       - "pyproject.toml"
       - "setup.cfg"
@@ -23,23 +22,90 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - os: macos-latest
+            cibw_build: "cp312-macosx_arm64"
+            name: macos-arm64
+          - os: ubuntu-latest
+            cibw_build: "cp312-manylinux_x86_64"
+            name: linux-x86_64
+          - os: ubuntu-24.04-arm
+            cibw_build: "cp312-manylinux_aarch64"
+            name: linux-aarch64
+          - os: windows-latest
+            cibw_build: "cp312-win_amd64"
+            name: windows-x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install "cibuildwheel>=3,<4"
-      - run: python -m cibuildwheel --output-dir wheelhouse
+      - name: Install cibuildwheel
+        run: python -m pip install "cibuildwheel>=3,<4"
+      - name: Build & test abi3 wheel (${{ matrix.name }})
+        run: python -m cibuildwheel --output-dir dist
         env:
-          CIBW_BUILD: "cp312-manylinux_x86_64 cp312-win_amd64 cp312-macosx_arm64"
+          CIBW_BUILD: ${{ matrix.cibw_build }}
+          CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
+          CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
           CIBW_BEFORE_ALL_LINUX: "curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal"
           CIBW_ENVIRONMENT_LINUX: 'PATH="$HOME/.cargo/bin:$PATH"'
           CIBW_TEST_REQUIRES: pytest
-          CIBW_TEST_COMMAND: "python -m pytest --import-mode=importlib -q {project}/tests/test_shared_runtime.py"
+          CIBW_TEST_COMMAND: "python -m pytest --import-mode=importlib -q {project}/tests/test_shared_runtime.py {project}/tests/test_cli.py"
       - uses: actions/upload-artifact@v4
         with:
-          name: wheels-${{ matrix.os }}
-          path: wheelhouse/*.whl
+          name: wheels-${{ matrix.name }}
+          path: dist/*.whl
           if-no-files-found: error
+
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install build
+      - run: python -m build --sdist --outdir dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  github-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [wheel, sdist]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+
+  publish-pypi:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [wheel, sdist]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/pokka-tts
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist
