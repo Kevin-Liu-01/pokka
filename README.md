@@ -27,13 +27,35 @@ Pokka 1.0 is built for **fast, clean, everyday local speech** — reading articl
 
 Python uses the unified Rust runtime (`pokka._native`) by default. It tries native Metal on Apple Silicon, then a hardware WebGPU adapter, then CPU. Use `tts.backend` to see which one loaded, or pass `backend="metal"`, `"wgpu"`, or `"cpu"` explicitly. All backends share the exact same Q8 bundles.
 
-Installing from GitHub requires Python 3.12+, Rust, and Cargo.
+Prebuilt wheels are available on PyPI for macOS (Apple Silicon), Linux (`x86_64` and `aarch64`), and Windows (`x64`) on Python 3.12+:
 
 ```bash
-pip install git+https://github.com/bgub/pokka.git
+pip install pokka-tts
 ```
 
+*(Installing from source via `pip install git+https://github.com/bgub/pokka.git` requires Rust and Cargo.)*
+
 For Japanese, install the optional `pyopenjtalk-plus` package. Mandarin and Cantonese pronunciation data and the English POS heteronym tagger ship with the bundle and native extension.
+
+### CLI
+
+Synthesize speech directly from the command line (downloads `pokka-q8` from `bgub/pokka` on first run):
+
+```bash
+# Default Pokka (25 languages, 497 MB)
+pokka "In 2026, lightweight speech models can finally run locally at real-time speed." -o out.wav
+
+# Pokka Mini (15 languages, 162 MB, 75x RT on M4 Pro) with a specific studio voice
+pokka --mini -v en-gb-m "Hello from Pokka Mini." -o mini.wav
+
+# Clone a voice from a 3–5 second clip
+pokka -v my_voice.wav "Hello in my cloned voice!" -o cloned.wav
+
+# List all built-in studio voices
+pokka --list-voices
+```
+
+### Python API
 
 Pass a local directory or download a bundle directly from `bgub/pokka`:
 
@@ -107,7 +129,7 @@ huggingface-cli download bgub/pokka --include "pokka-mini-web/*" --local-dir ./w
 
 *\*`mlx-community/Kokoro-82M-bf16` is `327.1 MB` weights + `28.2 MB` for 54 voices (`355.3 MB`), excluding external text frontends (`~84 MB` EN `misaki`/`spacy`/`espeak`; `~436 MB` for all 8 languages incl. `unidic_lite`, `pypinyin_dict`, `jieba` → `~791 MB` total assets) and MLX/PyTorch. Pokka bundles include all frontends and studio voices with a `7.8 MB` native Rust runtime.*
 
-See **[`docs/benchmarks.md`](docs/benchmarks.md)** for full 21-language MiniMax (`N=50/lang`), Seed-TTS-Eval (`200 EN + 200 ZH`), Metal/WebGPU/CPU/WASM speed & hardware-ceiling breakdowns, and Pokka Vocos evaluations.
+See **[`docs/benchmarks.md`](https://github.com/bgub/pokka/blob/main/docs/benchmarks.md)** for full 21-language MiniMax (`N=50/lang`), Seed-TTS-Eval (`200 EN + 200 ZH`), Metal/WebGPU/CPU/WASM speed & hardware-ceiling breakdowns, and Pokka Vocos evaluations.
 
 **Languages:**
 - **Shared 15 (Pokka + Pokka Mini):** `en` (`en-US`, `en-GB`, `en-AU`), `es`, `fr`, `de`, `it`, `pt` (`pt-BR`, `pt-PT`), `ru`, `ar` (`ar-MSA`, `ar-EG`, `ar-LEV`, `ar-GLF`, `ar-MAG`), `zh`, `ja`, `ko`, `hi`, `cs`, `uk`, `fa`.
@@ -126,15 +148,15 @@ docs/            # Architecture, benchmarks, training guide, voice cast & attrib
 
 ## Documentation
 
-- **[Architecture](docs/architecture.md)** — Pokka (421M), Pokka Mini (91M backbone), Full RoPE Prefix-LM + LSD flow head, Pokka Vocos, and unified multilingual frontend + POS tagger.
-- **[Benchmarks](docs/benchmarks.md)** — M4 Pro Metal/CPU/WebGPU latency & throughput, Seed-TTS-Eval, MiniMax 21-language eval, and Pokka Vocos evaluations.
-- **[Training & Export Guide](docs/training.md)** — Pretraining (`700k` Pokka / `400k` Pokka Mini), data controls, clean annealing, `B=1` distillation, Pokka Vocos training, and pure-NumPy Q4/Q8 bundle export.
-- **[Voice Cast & Licensing](docs/voices.md)** — Complete 40-voice studio preset table and attributions ([`docs/voice-attribution.md`](docs/voice-attribution.md)).
+- **[Architecture](https://github.com/bgub/pokka/blob/main/docs/architecture.md)** — Pokka (421M), Pokka Mini (91M backbone), Full RoPE Prefix-LM + LSD flow head, Pokka Vocos, and unified multilingual frontend + POS tagger.
+- **[Benchmarks](https://github.com/bgub/pokka/blob/main/docs/benchmarks.md)** — M4 Pro Metal/CPU/WebGPU latency & throughput, Seed-TTS-Eval, MiniMax 21-language eval, and Pokka Vocos evaluations.
+- **[Training & Export Guide](https://github.com/bgub/pokka/blob/main/docs/training.md)** — Pretraining (`700k` Pokka / `400k` Pokka Mini), data controls, clean annealing, `B=1` distillation, Pokka Vocos training, and pure-NumPy Q4/Q8 bundle export.
+- **[Voice Cast & Licensing](https://github.com/bgub/pokka/blob/main/docs/voices.md)** — Complete 40-voice studio preset table and attributions ([`docs/voice-attribution.md`](https://github.com/bgub/pokka/blob/main/docs/voice-attribution.md)).
 
 ## License
 
-Pokka is an independent research project. The source code and model weights are released under the [Apache License 2.0](LICENSE), to the extent of the rights held by the authors.
+Pokka is an independent research project. The source code and model weights are released under the [Apache License 2.0](https://github.com/bgub/pokka/blob/main/LICENSE), to the extent of the rights held by the authors.
 
-Pokka incorporates [Kyutai Mimi](https://huggingface.co/kyutai/mimi) (`CC-BY-4.0`). Third-party components and voice presets retain their respective licenses. See [Voice Attribution](docs/voice-attribution.md) for details.
+Pokka incorporates [Kyutai Mimi](https://huggingface.co/kyutai/mimi) (`CC-BY-4.0`). Third-party components and voice presets retain their respective licenses. See [Voice Attribution](https://github.com/bgub/pokka/blob/main/docs/voice-attribution.md) for details.
 
 Pokka is provided as-is, without warranties of any kind. Users are responsible for determining the suitability of the model for their intended use and respecting applicable laws and third-party rights.
