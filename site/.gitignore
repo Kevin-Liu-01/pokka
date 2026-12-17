@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.tanstack/
+public/*
+!public/demo/
+public/demo/pkg/

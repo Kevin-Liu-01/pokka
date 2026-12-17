@@ -1,0 +1,63 @@
+// Lock-free streaming 24 kHz -> AudioContext.sampleRate AudioWorkletProcessor for Pokka v5 WASM/WebGPU
+class PokkaPcmPlayer extends AudioWorkletProcessor {
+  constructor(options) {
+    super();
+    this.srcRate = (options.processorOptions && options.processorOptions.srcRate) || 24000;
+    this.ratio = this.srcRate / sampleRate;
+    this.queue = [];
+    this.curChunk = null;
+    this.curPos = 0.0;
+    this.totalQueued = 0;
+
+    this.port.onmessage = (e) => {
+      const msg = e.data;
+      if (msg === "clear") {
+        this.queue = [];
+        this.curChunk = null;
+        this.curPos = 0.0;
+        this.totalQueued = 0;
+        return;
+      }
+      if (msg instanceof Float32Array && msg.length > 0) {
+        this.queue.push(msg);
+        this.totalQueued += msg.length;
+      }
+    };
+  }
+
+  _nextSample() {
+    while (!this.curChunk || this.curPos >= this.curChunk.length) {
+      if (this.curChunk) {
+        this.curPos -= this.curChunk.length;
+        this.totalQueued -= this.curChunk.length;
+      }
+      if (this.queue.length === 0) {
+        this.curChunk = null;
+        this.curPos = 0.0;
+        return 0.0;
+      }
+      this.curChunk = this.queue.shift();
+    }
+    const idx = Math.floor(this.curPos);
+    const frac = this.curPos - idx;
+    const s0 = this.curChunk[idx];
+    let s1 = s0;
+    if (idx + 1 < this.curChunk.length) {
+      s1 = this.curChunk[idx + 1];
+    } else if (this.queue.length > 0) {
+      s1 = this.queue[0][0];
+    }
+    this.curPos += this.ratio;
+    return s0 + (s1 - s0) * frac;
+  }
+
+  process(_inputs, outputs) {
+    const out = outputs[0][0];
+    for (let i = 0; i < out.length; i++) {
+      out[i] = this._nextSample();
+    }
+    return true;
+  }
+}
+
+registerProcessor("pokka-pcm-player", PokkaPcmPlayer);

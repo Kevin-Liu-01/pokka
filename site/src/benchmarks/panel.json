@@ -1,0 +1,258 @@
+[
+  {
+    "key": "pokka",
+    "name": "Pokka",
+    "params": 421,
+    "langs": 25,
+    "languageSource": "https://github.com/bgub/pokka",
+    "stress": 23,
+    "groups": {
+      "Numbers": 4,
+      "Money": 4,
+      "Time and dates": 4,
+      "Units": 4,
+      "Abbreviations": 4,
+      "Unusual spellings": 3
+    },
+    "engine": "Rust Metal \u00b7 Q8",
+    "voice": "en-us-f2",
+    "repo": "bgub/pokka",
+    "stream": true,
+    "xrt": 17.169,
+    "ttfa": 42.721,
+    "p95": 60.057,
+    "rss": 1742.39,
+    "utmos": 4.25213,
+    "ci": [
+      4.1703,
+      4.3234
+    ],
+    "wer": 0.0,
+    "errors": 0,
+    "words": 354
+  },
+  {
+    "key": "mini",
+    "name": "Pokka Mini",
+    "params": 91,
+    "langs": 15,
+    "languageSource": "https://github.com/bgub/pokka",
+    "stress": 23,
+    "groups": {
+      "Numbers": 4,
+      "Money": 4,
+      "Time and dates": 4,
+      "Units": 4,
+      "Abbreviations": 4,
+      "Unusual spellings": 3
+    },
+    "engine": "Rust Metal \u00b7 Q8",
+    "voice": "en-us-f2",
+    "repo": "bgub/pokka",
+    "stream": true,
+    "xrt": 47.204,
+    "ttfa": 11.424,
+    "p95": 20.259,
+    "rss": 753.91,
+    "utmos": 4.068,
+    "ci": [
+      3.9755,
+      4.1558
+    ],
+    "wer": 0.0,
+    "errors": 0,
+    "words": 354
+  },
+  {
+    "key": "kokoro",
+    "name": "Kokoro",
+    "params": 82,
+    "langs": 8,
+    "languageSource": "https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md",
+    "stress": 24,
+    "groups": {
+      "Numbers": 4,
+      "Money": 4,
+      "Time and dates": 4,
+      "Units": 4,
+      "Abbreviations": 4,
+      "Unusual spellings": 4
+    },
+    "engine": "MLX \u00b7 BF16",
+    "voice": "af_heart",
+    "repo": "mlx-community/Kokoro-82M-bf16",
+    "stream": false,
+    "xrt": 22.923,
+    "ttfa": 168.343,
+    "p95": 222.477,
+    "rss": 777.59,
+    "utmos": 4.49629,
+    "ci": [
+      4.4835,
+      4.5067
+    ],
+    "wer": 0.0,
+    "errors": 0,
+    "words": 354
+  },
+  {
+    "key": "pocket",
+    "name": "Pocket TTS",
+    "params": 100,
+    "langs": 7,
+    "languageSource": "https://github.com/kyutai-labs/pocket-tts",
+    "stress": 20,
+    "groups": {
+      "Numbers": 3,
+      "Money": 2,
+      "Time and dates": 4,
+      "Units": 3,
+      "Abbreviations": 4,
+      "Unusual spellings": 4
+    },
+    "engine": "PyTorch CPU \u00b7 4 threads",
+    "voice": "alba",
+    "repo": "kyutai/pocket-tts-without-voice-cloning",
+    "stream": true,
+    "xrt": 10.9,
+    "ttfa": 27.462,
+    "p95": 28.957,
+    "rss": 1002.78,
+    "utmos": 4.37331,
+    "ci": [
+      4.3395,
+      4.4033
+    ],
+    "wer": 0.0,
+    "errors": 0,
+    "words": 354
+  },
+  {
+    "key": "qwen",
+    "name": "Qwen3-TTS",
+    "params": 600,
+    "langs": 10,
+    "languageSource": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
+    "stress": 21,
+    "groups": {
+      "Numbers": 4,
+      "Money": 4,
+      "Time and dates": 4,
+      "Units": 3,
+      "Abbreviations": 4,
+      "Unusual spellings": 2
+    },
+    "engine": "MLX \u00b7 8-bit CustomVoice",
+    "voice": "Ryan",
+    "repo": "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit",
+    "stream": true,
+    "xrt": 2.887,
+    "ttfa": 128.936,
+    "p95": 134.719,
+    "rss": 2266.73,
+    "utmos": 4.18292,
+    "ci": [
+      3.929,
+      4.3753
+    ],
+    "wer": 1.69492,
+    "errors": 6,
+    "words": 354
+  },
+  {
+    "key": "soprano",
+    "name": "Soprano 1.1",
+    "params": 80,
+    "langs": 1,
+    "languageSource": "https://huggingface.co/ekwek/Soprano-1.1-80M",
+    "stress": 17,
+    "groups": {
+      "Numbers": 2,
+      "Money": 2,
+      "Time and dates": 4,
+      "Units": 2,
+      "Abbreviations": 4,
+      "Unusual spellings": 3
+    },
+    "engine": "MLX \u00b7 BF16",
+    "voice": "Default",
+    "repo": "mlx-community/Soprano-1.1-80M-bf16",
+    "stream": false,
+    "xrt": 14.032,
+    "ttfa": 228.49,
+    "p95": 348.285,
+    "rss": 640.86,
+    "utmos": 4.21893,
+    "ci": [
+      4.1308,
+      4.2982
+    ],
+    "wer": 0.28249,
+    "errors": 1,
+    "words": 354
+  },
+  {
+    "key": "kitten",
+    "name": "Kitten Mini",
+    "params": 80,
+    "langs": 1,
+    "languageSource": "https://github.com/Blaizzy/mlx-audio/blob/db4b2e73/mlx_audio/tts/models/kitten_tts/kitten_tts.py",
+    "stress": 22,
+    "groups": {
+      "Numbers": 2,
+      "Money": 4,
+      "Time and dates": 4,
+      "Units": 4,
+      "Abbreviations": 4,
+      "Unusual spellings": 4
+    },
+    "engine": "MLX \u00b7 v0.8",
+    "voice": "Jasper",
+    "repo": "mlx-community/kitten-tts-mini-0.8",
+    "stream": false,
+    "xrt": 14.983,
+    "ttfa": 274.307,
+    "p95": 410.113,
+    "rss": 435.0,
+    "utmos": 4.37367,
+    "ci": [
+      4.317,
+      4.4227
+    ],
+    "wer": 1.12994,
+    "errors": 4,
+    "words": 354
+  },
+  {
+    "key": "nano",
+    "name": "Kitten Nano",
+    "params": 15,
+    "langs": 1,
+    "languageSource": "https://github.com/Blaizzy/mlx-audio/blob/db4b2e73/mlx_audio/tts/models/kitten_tts/kitten_tts.py",
+    "stress": 19,
+    "groups": {
+      "Numbers": 2,
+      "Money": 4,
+      "Time and dates": 2,
+      "Units": 4,
+      "Abbreviations": 4,
+      "Unusual spellings": 3
+    },
+    "engine": "MLX \u00b7 v0.8",
+    "voice": "Jasper",
+    "repo": "mlx-community/kitten-tts-nano-0.8",
+    "stream": false,
+    "xrt": 48.85,
+    "ttfa": 75.883,
+    "p95": 126.281,
+    "rss": 185.81,
+    "utmos": 4.21794,
+    "ci": [
+      4.122,
+      4.3045
+    ],
+    "wer": 1.12994,
+    "errors": 4,
+    "words": 354
+  }
+]

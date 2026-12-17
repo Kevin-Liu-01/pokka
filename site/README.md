@@ -1,0 +1,19 @@
+# Pokka website
+
+Run `npm ci` in this directory with Node 22.12+ and then `npm run dev`.
+Use `npm run build` to prerender the three Fig TanStack Start routes, then
+`npm run check` and `npm test`. Deploy only `dist/client` as the static
+site. The generated route tree uses TanStack's Solid import names. The Fig
+Start plugin and TypeScript paths both resolve those to Fig.
+
+The asset script verifies SHA-256 hashes for the listening room recordings,
+manifest, benchmark download and Rust WebAssembly package. It prefers cached
+files in `public`, then `POKKA_SITE_ASSETS` (defaults to the local launch
+archive), and fetches missing files from pokka.bgub.dev. For a new release,
+update the asset digests and waveform peaks together. Keep the demo worker
+and audio worklet at their existing public URLs.
+
+The model runs in a browser worker. Navigating away closes the audio context
+and terminates the worker. The listening room has its own route-scoped
+transport. Benchmark presets use the same x, y and stream query parameters
+as the original share links.
