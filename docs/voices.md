@@ -1,6 +1,6 @@
 # Pokka 1.0 Studio Voice Cast (40 Presets)
 
-All 40 built-in presets are pre-encoded `(<=63, 32)` `float32` Mimi voice latents (`~8.3 KB` each, `330 KB` total) derived strictly from **real human studio or Miipher-restored recordings** under **commercial-safe permissive licenses** (`CC0-1.0`, `CC-BY-4.0`, `Apache-2.0` — zero `CC-BY-NC`, zero `CC-BY-SA`, zero synthetic voices).
+All 40 built-in presets are pre-encoded `(<=63, 32)` `float32` Mimi voice latents (`~8.3 KB` each, `330 KB` total) derived strictly from **real human studio or Miipher-restored recordings** under **permissive licenses** (`CC0-1.0`, `CC-BY-4.0`, `Apache-2.0` — zero `CC-BY-NC`, zero `CC-BY-SA`, zero synthetic voices).
 
 For complete dataset citations and attribution text, see [`voice-attribution.md`](voice-attribution.md).
 

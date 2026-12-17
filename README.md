@@ -12,7 +12,7 @@
 - **Ultra-fast with low-latency streaming:** On an Apple M4 Pro, **Pokka Mini runs at `75.4×` real-time (`15.1 ms` TTFA; `78.5×` / `8.7 ms` on paragraphs)** on Metal and **`39.7×` real-time** on pure-Rust CPU; **Pokka runs at `24.6×` real-time (`35.5 ms` TTFA)** on Metal and **`9.7×` real-time** on pure-Rust CPU — plus **`17.6×` RT WebGPU** and in-browser **WASM SIMD128** (`143 MB` slim bundle).
 - **Strong multilingual & zero-shot quality:** `4.325` EN Studio UTMOS22 (`11.85 dB` Praat HNR, `12.25 ¢` pitch curvature), `2.86%` 21-language MiniMax macro error (`2.62%` on Shared-14 with `0` cap-hits on Pokka Mini; `2.06%` Cantonese CER / `1.29%` Jyutping PER), and `1.40%` Seed-TTS-Eval EN WER (`2.22–2.65%` ZH CER via official `paraformer-zh`) across 400 unseen speakers.
 - **Clean, zero-GPL pronunciation frontend:** Covers 25 languages (including `en-US` / `en-GB` / `en-AU`, `pt-BR` / `pt-PT`, and 5 Arabic varieties) with deterministic text normalization (numbers, currencies, calendar dates, unit codes, abbreviations), a built-in `1.29 MB` Averaged Perceptron English POS tagger (`98.9%` heteronym accuracy across 731 Misaki heteronyms, `0.005 ms` Rust overhead), and phonetic/stress rules.
-- **Zero-shot voice cloning + 40 permissive studio voices:** Clone any voice from a 5-second clip (including cross-lingually) in `~7.6 ms` on Metal, or pick from 40 pre-encoded `~8 KB` studio presets licensed strictly under `CC0-1.0`, `CC-BY-4.0`, and `Apache-2.0`.
+- **Zero-shot voice cloning + 40 built-in voices:** Clone a voice from just five seconds of audio, including across languages, or choose from 40 pre-encoded studio voices. Voice encoding takes approximately 7.6 ms on Metal.
 
 ## Where it doesn't try to compete
 
@@ -133,4 +133,8 @@ docs/            # Architecture, benchmarks, training guide, voice cast & attrib
 
 ## License
 
-Model weights and code are released under **[Apache-2.0](LICENSE)**. Built on [Kyutai Mimi](https://huggingface.co/kyutai/mimi) (`CC-BY-4.0`), with strictly permissive (`CC0-1.0` / `CC-BY-4.0` / `Apache-2.0` / `MIT`) frontend assets and studio voice presets.
+Pokka is an independent research project. The source code and model weights are released under the [Apache License 2.0](LICENSE), to the extent of the rights held by the authors.
+
+Pokka incorporates [Kyutai Mimi](https://huggingface.co/kyutai/mimi) (`CC-BY-4.0`). Third-party components and voice presets retain their respective licenses. See [Voice Attribution](docs/voice-attribution.md) for details.
+
+Pokka is provided as-is, without warranties of any kind. Users are responsible for determining the suitability of the model for their intended use and respecting applicable laws and third-party rights.
