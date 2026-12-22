@@ -1,0 +1,58 @@
+# Command line
+
+Installing `pokka-tts` adds the `pokka` command.
+
+```bash
+pokka --lang en "Your text here." -o speech.wav
+```
+
+Without `-o`, the audio goes to `out.wav`. An existing file with that name is replaced.
+
+## Read a text file aloud
+
+```bash
+pokka --lang en -o chapter.wav < chapter.txt
+```
+
+Pokka splits long text at sentence breaks, so whole chapters work. You can also pipe text in from another command.
+
+## Choose a language
+
+```bash
+pokka --lang de "Guten Morgen, wie geht es dir?" -o morgen.wav
+```
+
+If you leave out `--lang`, Pokka guesses from the text. It often gets short phrases wrong, so set the language when you know it. See [Languages](languages.md) for the codes.
+
+## Choose a voice
+
+```bash
+pokka --list-voices
+pokka --lang en -v en-gb-m2 --variety en-GB "Good evening." -o evening.wav
+```
+
+Give `-v` a recording to clone that voice instead:
+
+```bash
+pokka --lang en -v my_voice.wav "Now it sounds like me." -o me.wav
+```
+
+[Voices and cloning](voices.md) has samples of every voice and tips for recording a clip.
+
+## Options
+
+| Option | Default | What it does |
+|---|---|---|
+| `-o`, `--output` | `out.wav` | Where to save the audio. The extension sets the format: `.wav`, `.flac`, `.ogg` or `.mp3`. |
+| `-l`, `--lang` | `auto` | [Language code](languages.md). |
+| `-v`, `--voice` | | Voice ID, saved voice file, or a recording to clone. |
+| `--variety` | | [Accent or dialect](languages.md#accents-and-dialects), such as `en-GB`. |
+| `--mini` | | Use Pokka Mini. |
+| `--variant` | `pokka` | `pokka`, `mini` or `web`. |
+| `-m`, `--model` | `bgub/pokka` | Hugging Face repo, or a folder you've downloaded. |
+| `--backend` | `auto` | `metal`, `wgpu` or `cpu`. |
+| `--temp` | `0.25` | How much the delivery varies. Lower is steadier. |
+| `--seed` | `470` | Change it for a different reading of the same text. |
+| `--max-ref-seconds` | `5.0` | How much of a recording to use when cloning. |
+| `--list-voices` | | List the voices and exit. |
+| `--version` | | Show the version and exit. |

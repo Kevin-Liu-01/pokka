@@ -219,5 +219,20 @@
   "languages/mini-12l/uk.mp3": "379a54336ef2233034c9b4c631fa1280985309a4c695b014ed8485f5a8fe6c46",
   "languages/mini-12l/uk.wav": "00ddbb56eb4405768a8d6c54ae8237aa3de8b117be45bbbd2a1fb0314cc5a1c9",
   "languages/mini-12l/zh.mp3": "0bd4f26078247561588005265227a56463c4b3d6c12f027377c8f4b0607d1ad5",
-  "languages/mini-12l/zh.wav": "5315318d3f59a9fdc9a768831840b6b5ddc8128126049e2e79a3ccebe1d82890"
+  "languages/mini-12l/zh.wav": "5315318d3f59a9fdc9a768831840b6b5ddc8128126049e2e79a3ccebe1d82890",
+  "voices/en-us-f.mp3": "d1bf145077eae75a780490fc433b07d2d8d2526797f7c3a82e04b597e36cd39f",
+  "voices/en-us-f2.mp3": "b1ff54f2d94014a04ae0af763aed76661eaffa8f99e0b45c43cac2c7bf079ee5",
+  "voices/en-us-m2.mp3": "9ad0dc934198153b1e9c4f8dcdf9bda2ef4fc3a43681d714fa1187ea03706eb2",
+  "voices/en-gb-m.mp3": "bb23857c87f037db404282dcae5d0e57467f89d2fe141ff09f211a1ad48362e0",
+  "voices/en-gb-f.mp3": "60cb05c76c01e66b3cce7ceb077e58e11cfd7e6a8470eaef14e7bd1f362a9e74",
+  "voices/en-gb-m2.mp3": "c2b6e8000fd49f815ed6183485bdeadd948de75d8f6c2f891a1b40c6f8fd2752",
+  "voices/en-gb-m3.mp3": "f8f7b811e3fa596b6a2ba16500e5ad34ed25248fd0efca133d824a7316dd95c5",
+  "voices/en-au-m.mp3": "723dfcfa1d43d80f7b33995160957841de431baf57ca2fdb77310ae7b5f3dce9",
+  "voices/en-intl-f.mp3": "506c7be4dc9488bf8cd7ebddec03ced1607e4e55924b921188f00f5759f5ce2a",
+  "voices/en-intl-m.mp3": "45ff914beed05252a248130524562d68632af03ede43203f5b46001fab0708cd",
+  "voices/es-m.mp3": "a28c19166fd9ef265f9c1a563ea90ad2e7235a216dd9cbc2edd12d6184a7c96b",
+  "voices/ru-f.mp3": "ce3dc5d29313299b8412f1cab37929d716d8c704993da1ed26cf24063ca337bc",
+  "voices/ja-f.mp3": "b2c7757af67477ff2b110227c6fa420e1893097195a83d70a9364f1a58d62909",
+  "voices/ko-f.mp3": "f14ab66fed365d72a93c6432e2cb4ba8f60d8311f09e785454beb7f620a00295",
+  "voices/hi-m.mp3": "8be0635a8fc57a4a5cfb49cb9ea4486322903cb50c83640ae710c765f7691ec7"
 }

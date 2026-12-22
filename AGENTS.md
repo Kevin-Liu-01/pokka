@@ -14,7 +14,7 @@ Local Python environment: `.venv/bin/python` (installed editable via `pip instal
 - `training/` — Stage 1–2A pretraining & data-prep CLI scripts, YAML configs (`training/configs/`), and Slurm templates (`training/slurm/`). *(Keep free of `__init__.py` so it never shadows `external/pocket-tts/training`.)*
 - `post-training/` — Stage 2B–3 annealing, CFG sweep, `B=1` distillation, Vocos training, English POS tagger builder (`build_en_pos_tagger.py`), voice curation/optimization, bundle export (`export_bundle.py`, `export_web_bundle.py`), HF staging (`stage_hf_release.py`), and Slurm templates.
 - `tests/` — Full unit, bundle export, frontend/POS heteronym, vocoder, Rust, and consolidation test suite (run `.venv/bin/pytest -v tests/`).
-- `docs/` — Single source of truth for Pokka 1.0 documentation (`architecture.md`, `benchmarks.md`, `training.md`, `voices.md`, `voice-attribution.md`), shared verbatim with HuggingFace `bgub/pokka`.
+- `docs/` — Single source of truth for Pokka 1.0 documentation (`getting-started.md`, `python.md`, `cli.md`, `languages.md`, `architecture.md`, `benchmarks.md`, `training.md`, `voices.md`, `voice-attribution.md`), shared verbatim with HuggingFace `bgub/pokka`. `site/scripts/docs.mjs` renders them at pokka.bgub.dev/docs.
 
 ## Architecture Overview (Pokka 1.0)
 

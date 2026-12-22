@@ -28,6 +28,7 @@ export function SiteFooter() {
         Pokka 1.0 by Ben Gubler · <Sponsor /> · Apache-2.0
       </span>
       <Link to="/">Home</Link>
+      <Link to="/docs">Docs</Link>
       <Link to="/demo">Demo</Link>
       <Link to="/benchmarks">Benchmarks</Link>
       <a href="https://github.com/bgub/pokka">GitHub</a>

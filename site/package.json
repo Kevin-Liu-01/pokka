@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "node scripts/assets.mjs && vite",
     "build": "node scripts/assets.mjs && vite build",
-    "check": "tsc --noEmit",
+    "check": "node scripts/docs.mjs && tsc --noEmit",
     "test": "node src/benchmarks/test.mjs"
   },
   "dependencies": {
@@ -19,6 +19,9 @@
   },
   "devDependencies": {
     "@types/node": "26.6.12",
+    "github-slugger": "2.0.0",
+    "highlight.js": "11.13.0",
+    "markdown-it": "14.3.4",
     "prettier": "3.10.3",
     "typescript": "7.0.2",
     "vite": "8.2.4"

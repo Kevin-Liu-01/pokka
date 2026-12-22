@@ -40,6 +40,7 @@ function Document() {
               Pokka <span>1.0</span>
             </Link>
             <nav aria-label="Main">
+              <Link to="/docs">Docs</Link>
               <Link to="/demo">Demo</Link>
               <Link to="/benchmarks">Benchmarks</Link>
               <a href="https://github.com/bgub/pokka">GitHub</a>

@@ -37,7 +37,7 @@ pip install pokka-tts
 
 *(Installing from source via `pip install git+https://github.com/bgub/pokka.git` requires Rust and Cargo.)*
 
-For Japanese, install the optional `pyopenjtalk-plus` package. Mandarin and Cantonese pronunciation data and the English POS heteronym tagger ship with the bundle and native extension.
+For Japanese, install the optional CJK extra (`pip install "pokka-tts[cjk]"`, or `pyopenjtalk-plus`). Mandarin and Cantonese pronunciation data and the English POS heteronym tagger ship with the bundle and native extension.
 
 ### CLI
 
@@ -150,10 +150,14 @@ docs/            # Architecture, benchmarks, training guide, voice cast & attrib
 
 ## Documentation
 
+Read the docs at [pokka.bgub.dev/docs](https://pokka.bgub.dev/docs), or here:
+
+- **[Get started](https://github.com/bgub/pokka/blob/main/docs/getting-started.md)**, **[Python](https://github.com/bgub/pokka/blob/main/docs/python.md)** and **[Command line](https://github.com/bgub/pokka/blob/main/docs/cli.md)**
+- **[Voices and cloning](https://github.com/bgub/pokka/blob/main/docs/voices.md)** — All 40 voices, recording tips and attributions ([`docs/voice-attribution.md`](https://github.com/bgub/pokka/blob/main/docs/voice-attribution.md)).
+- **[Languages](https://github.com/bgub/pokka/blob/main/docs/languages.md)** — Codes, accents and dialects.
 - **[Architecture](https://github.com/bgub/pokka/blob/main/docs/architecture.md)** — Pokka (421M), Pokka Mini (91M backbone), Full RoPE Prefix-LM + LSD flow head, Pokka Vocos, and unified multilingual frontend + POS tagger.
 - **[Benchmarks](https://github.com/bgub/pokka/blob/main/docs/benchmarks.md)** — M4 Pro Metal/CPU/WebGPU latency & throughput, Seed-TTS-Eval, MiniMax 21-language eval, and Pokka Vocos evaluations.
 - **[Training & Export Guide](https://github.com/bgub/pokka/blob/main/docs/training.md)** — Pretraining (`700k` Pokka / `400k` Pokka Mini), data controls, clean annealing, `B=1` distillation, Pokka Vocos training, and pure-NumPy Q4/Q8 bundle export.
-- **[Voice Cast & Licensing](https://github.com/bgub/pokka/blob/main/docs/voices.md)** — Complete 40-voice studio preset table and attributions ([`docs/voice-attribution.md`](https://github.com/bgub/pokka/blob/main/docs/voice-attribution.md)).
 
 ## License
 

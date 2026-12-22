@@ -288,7 +288,7 @@ footer span { margin-right: auto }
 }
 @media (max-width: 540px) {
   .brand { font-size: 1.25rem; gap: 4px }
-  .brand span { font-size: 1rem }
+  .brand span { display: none }
   .brand svg { width: 24px }
   .topbar .wrap { gap: 8px }
   nav { gap: 16px; font-size: .875rem }
@@ -308,7 +308,6 @@ footer span { margin-right: auto }
 }
 @media (max-width: 370px) {
   .wrap { width: calc(100% - 32px) }
-  .brand span { display: none }
   .actions { gap: 12px }
   .actions a { font-size: .875rem }
   .actions .button { padding: 0 10px }
@@ -321,6 +320,8 @@ footer span { margin-right: auto }
   .models thead th, #timing { font-size: .75rem }
 }
 @media (max-width: 380px) {
+  /* GitHub is in the footer too. */
+  .topbar nav a:last-child { display: none }
   .models { font-size: .75rem }
   .models thead th { font-size: .6875rem }
 }

@@ -219,8 +219,7 @@ function ListeningRoom() {
           </div>
           <p class="note">
             Cloning, studio voices and every language come in one download. Pokka is made for reading and
-            narration, not singing or acting.{" "}
-            <a href="https://github.com/bgub/pokka/blob/main/docs/architecture.md">How it works</a>
+            narration, not singing or acting. <Link to="/docs">Read the docs</Link>
           </p>
         </section>
       </main>

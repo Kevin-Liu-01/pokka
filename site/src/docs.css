@@ -1,0 +1,98 @@
+/* Documentation. Tokens, code panels and play buttons come from ./styles.css. */
+.docs {
+  display: grid; grid-template-columns: 176px minmax(0, 1fr) 168px;
+  gap: clamp(32px, 5vw, 72px); align-items: start;
+}
+.docs > main { padding-block: 56px 72px; min-width: 0 }
+.docs-side, .docs-toc {
+  position: sticky; top: 77px; max-height: calc(100dvh - 77px);
+  overflow-y: auto; padding-block: 60px 32px; scrollbar-width: thin;
+}
+.docs-menu { display: none }
+
+/* The site's nav is a row; these are lists. */
+.docs nav { display: block; font-size: .9375rem }
+.docs nav h2 { font: 600 .875rem/1.5 'Public Sans', Helvetica, sans-serif; letter-spacing: 0; margin-bottom: 4px }
+.docs-nav section + section { margin-top: 28px }
+.docs nav a { min-height: 36px }
+.docs-toc nav a { font-size: .875rem; min-height: 0; padding: 5px 0; line-height: 1.4 }
+.docs-raw { display: inline-block; margin-top: 24px; font-size: .875rem; color: var(--muted) }
+.docs-raw:hover { color: var(--accent) }
+
+.docs h1 { font-size: clamp(3rem, 5vw, 4rem); margin-bottom: 24px }
+.docs article { line-height: 1.65; color: var(--text) }
+.docs article > * + * { margin-top: 18px }
+.docs article h2 { font-size: 2.25rem; line-height: 1.12; color: var(--ink); margin-top: 56px }
+.docs article h3 {
+  font: 600 1.125rem/1.4 'Public Sans', Helvetica, sans-serif;
+  letter-spacing: -.01em; color: var(--ink); margin-top: 36px;
+}
+.docs article :is(h2, h3) { scroll-margin-top: 20px }
+.docs article :is(h2, h3) + * { margin-top: 12px }
+.docs article :is(ul, ol) { padding-left: 1.25em; max-width: 70ch }
+.docs article li + li { margin-top: 8px }
+.docs article li::marker { color: var(--muted) }
+.docs article strong { color: var(--ink) }
+.docs article a { color: var(--accent) }
+.docs article a:hover { color: var(--ink) }
+.docs article :not(pre) > code {
+  font-size: .875em; background: var(--soft); color: var(--ink);
+  padding: 2px 5px; border-radius: 4px; overflow-wrap: anywhere;
+}
+.docs .code pre { scrollbar-width: thin; scrollbar-color: #76786f transparent }
+.docs .code .hljs-comment { color: #a3a59b }
+.docs .code .hljs-string { color: #ffb596 }
+
+.docs .table { overflow-x: auto; margin-top: 20px }
+.docs table { width: 100%; border-collapse: collapse; font-size: .9375rem; line-height: 1.5 }
+.docs :is(td, th) { padding: 10px 20px 10px 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line) }
+.docs :is(td, th):last-child { padding-right: 0 }
+.docs th { color: var(--muted); font-size: .875rem; font-weight: 400 }
+.docs td:first-child { color: var(--ink) }
+.docs td code { white-space: nowrap }
+
+.docs td.voice { white-space: nowrap }
+.docs tr:has(.voice) td { vertical-align: middle; padding-block: 6px }
+.docs .voice .play-btn { display: inline-grid; width: 36px; height: 36px; min-height: 0; margin-right: 12px; vertical-align: middle; position: relative }
+.docs .voice .play-btn::after { content: ''; position: absolute; inset: -4px }
+.docs .play-btn svg { width: 14px; height: 14px }
+.docs .play-btn[aria-pressed=true] { background: var(--accent) }
+.docs .play-btn:not([aria-pressed=true]) .pause, .docs .play-btn[aria-pressed=true] .play { display: none }
+
+.docs-end { display: flex; justify-content: space-between; gap: 24px; margin-top: 64px; padding-top: 20px; border-top: 1px solid var(--line) }
+.docs-end a { display: inline-block; padding-block: 4px; font-weight: 600; text-decoration: none }
+.docs-end a:hover { color: var(--accent) }
+.docs-next { margin-left: auto; text-align: right }
+
+@media (max-width: 1080px) {
+  .docs { grid-template-columns: 168px minmax(0, 1fr) }
+  .docs-toc { display: none }
+}
+@media (max-width: 760px) {
+  .docs { display: block }
+  .docs-side { display: none }
+  .docs-menu { display: block; margin-top: 20px; border: 1px solid #bdbeb3; border-radius: 8px }
+  .docs-menu summary {
+    display: flex; align-items: center; justify-content: space-between;
+    min-height: 44px; padding: 0 14px; font-weight: 600; cursor: pointer; list-style: none;
+  }
+  .docs-menu summary::-webkit-details-marker { display: none }
+  .docs-menu svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round }
+  .docs-menu[open] svg { transform: rotate(180deg) }
+  .docs-menu nav { padding: 8px 14px 14px; border-top: 1px solid var(--line) }
+  .docs-menu nav a { min-height: 44px }
+  .docs-menu section + section { margin-top: 16px }
+  .docs > main { padding-block: 32px 48px }
+  .docs article h2 { font-size: 2rem; margin-top: 44px }
+  .docs :is(td, th) { padding-right: 16px }
+  .docs .table:not(.options) table { min-width: 440px }
+  .docs .options thead { display: none }
+  .docs .options :is(table, tbody) { display: block }
+  .docs .options tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 12px 0; border-bottom: 1px solid var(--line) }
+  .docs .options tr:first-child { border-top: 1px solid var(--line) }
+  .docs .options td { padding: 0; border: 0 }
+  .docs .options td:nth-child(2) { font-size: .875rem; color: var(--muted) }
+  .docs .options td:nth-child(2)::before { content: 'Default: ' }
+  .docs .options td:nth-child(2):empty { display: none }
+  .docs .options td:last-child { flex: 1 0 100% }
+}

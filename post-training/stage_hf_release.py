@@ -1,7 +1,7 @@
 """Assemble the unified HuggingFace release directory `outputs/hf-release-pokka-1.0/` for `bgub/pokka` (Pokka 1.0).
 
 Single source of truth:
-  - Copies `LICENSE` and `docs/{architecture,benchmarks,training,voices,voice-attribution}.md`
+  - Copies `LICENSE` and `docs/{getting-started,python,cli,languages,architecture,benchmarks,training,voices,voice-attribution}.md`
     directly from the repository root so GitHub and HuggingFace never drift.
   - Builds `<out_dir>/README.md` by prepending the HuggingFace YAML model-card
     frontmatter to the repository's `README.md`.
@@ -44,6 +44,10 @@ MINI_BUNDLE_SRC = EVAL_BUNDLES_DIR / "pokka-mini-1.1-q8"
 WEB_BUNDLE_SRC = EVAL_BUNDLES_DIR / "pokka-mini-1.1-web"
 VOICES_SRC = FLAG_BUNDLE_SRC / "voices"
 PUBLIC_DOCS = (
+    "getting-started.md",
+    "python.md",
+    "cli.md",
+    "languages.md",
     "architecture.md",
     "benchmarks.md",
     "training.md",

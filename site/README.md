@@ -1,10 +1,14 @@
 # Pokka website
 
 Run `npm ci` in this directory with Node 22.12+ and then `npm run dev`.
-Use `npm run build` to prerender the three Fig TanStack Start routes, then
+Use `npm run build` to prerender the Fig TanStack Start routes, then
 `npm run check` and `npm test`. Deploy only `dist/client` as the static
 site. The generated route tree uses TanStack's Solid import names. The Fig
 Start plugin and TypeScript paths both resolve those to Fig.
+
+The docs pages are the Markdown files in `../docs`. `scripts/docs.mjs` renders
+them, checks their links, and writes the raw Markdown and `llms.txt` to `public`.
+To add a page, add it to the list in that script.
 
 The asset script verifies SHA-256 hashes for the listening room recordings,
 benchmark download and Rust WebAssembly package. It prefers cached
