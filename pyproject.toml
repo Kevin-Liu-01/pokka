@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pokka-tts"
-version = "1.0.2"
+version = "1.0.3"
 description = "Pokka: compact, fast, streaming 25-language TTS on continuous Mimi latents"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Ben Gubler" }]
-keywords = ["tts", "text-to-speech", "speech-synthesis", "multilingual", "voice-cloning", "rust", "metal", "webgpu"]
+keywords = ["tts", "text-to-speech", "speech-synthesis", "multilingual", "voice-cloning", "rust", "cuda", "metal", "webgpu"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
