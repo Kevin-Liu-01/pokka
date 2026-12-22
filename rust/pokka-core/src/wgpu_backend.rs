@@ -1019,10 +1019,11 @@ impl WgpuEngine {
             make_layout("rms_fused", &[u_ty, ro_ty, ro_ty, ro_ty, rw_ty, rw_ty]);
         let (bgl_attn, pl_attn) = make_layout(
             "attn",
-            &[u_ty, ro_ty, ro_ty, ro_ty, ro_ty, rw_ty, rw_ty, rw_ty, rw_ty, u_ty],
+            &[
+                u_ty, ro_ty, ro_ty, ro_ty, ro_ty, rw_ty, rw_ty, rw_ty, rw_ty, u_ty,
+            ],
         );
-        let (bgl_flow, pl_flow) =
-            make_layout("flow", &[u_ty, ro_ty, ro_ty, ro_ty, ro_ty, rw_ty]);
+        let (bgl_flow, pl_flow) = make_layout("flow", &[u_ty, ro_ty, ro_ty, ro_ty, ro_ty, rw_ty]);
 
         let mk_pipe = |module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, entry: &str| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -1311,28 +1312,20 @@ impl WgpuEngine {
             });
         };
 
-        let push_rms_fused = |ops: &mut Vec<PrebuiltDispatch>,
-                              post_w: &wgpu::Buffer,
-                              next_w: &wgpu::Buffer| {
-            let bg = group(
-                &device,
-                &bgl_rms_fused,
-                &[
-                    &u_norm_d,
-                    &proj_out_buf,
-                    post_w,
-                    next_w,
-                    &x_buf,
-                    &norm_buf,
-                ],
-            );
-            ops.push(PrebuiltDispatch {
-                batched: None,
-                pipeline: p_rms_fused.clone(),
-                bind_group: bg,
-                wg_x: 1,
-            });
-        };
+        let push_rms_fused =
+            |ops: &mut Vec<PrebuiltDispatch>, post_w: &wgpu::Buffer, next_w: &wgpu::Buffer| {
+                let bg = group(
+                    &device,
+                    &bgl_rms_fused,
+                    &[&u_norm_d, &proj_out_buf, post_w, next_w, &x_buf, &norm_buf],
+                );
+                ops.push(PrebuiltDispatch {
+                    batched: None,
+                    pipeline: p_rms_fused.clone(),
+                    bind_group: bg,
+                    wg_x: 1,
+                });
+            };
 
         let d_u = d as u32;
         let ff_u = ff as u32;
@@ -1428,9 +1421,7 @@ impl WgpuEngine {
             );
             step_ops.push(project(&layer.linear2, &ffn_act_buf, &proj_out_buf));
             if let Some(np) = &layer.norm2_post_w {
-                let next_w = layers
-                    .get(l_idx + 1)
-                    .map_or(&out_norm_w, |nl| &nl.norm1_w);
+                let next_w = layers.get(l_idx + 1).map_or(&out_norm_w, |nl| &nl.norm1_w);
                 push_rms_fused(&mut step_ops, np, next_w);
                 norm_ready = true;
             } else {
@@ -1597,7 +1588,9 @@ impl WgpuEngine {
             .iter()
             .flat_map(|&id| {
                 let offset = (id as usize).min(model.embed_rows - 1) * d;
-                model.embed_weight[offset..offset + d].iter().copied()
+                model.embed_weight[offset..offset + d]
+                    .iter()
+                    .map(|&bits| half::f16::from_bits(bits).to_f32())
             })
             .collect();
         self.queue.write_buffer(

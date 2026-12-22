@@ -31,9 +31,8 @@ struct Batch {
 }
 
 /// A reusable, single-stream Metal engine. Weights are uploaded once.
-/// The associated model supplies the token embedding table and voice data.
-pub struct MetalEngine<M> {
-    model: M,
+pub struct MetalEngine {
+    bos_emb: Vec<f32>,
     g: Kernels,
     capacity: usize,
     transformer: transformer::Transformer,
@@ -81,8 +80,8 @@ impl Output {
     }
 }
 
-impl<M: std::ops::Deref<Target = PokkaModel>> MetalEngine<M> {
-    pub fn new(model: M, capacity: usize) -> Result<Self, String> {
+impl MetalEngine {
+    fn validate(model: &PokkaModel, capacity: usize) -> Result<(), String> {
         let a = &model.config.arch;
         let d = a.d_model;
         let cond = a.cond_dim();
@@ -120,6 +119,11 @@ impl<M: std::ops::Deref<Target = PokkaModel>> MetalEngine<M> {
         {
             return Err("unsupported Metal model or cache size".into());
         }
+        Ok(())
+    }
+
+    pub fn new(model: &PokkaModel, capacity: usize) -> Result<Self, String> {
+        Self::validate(model, capacity)?;
         autoreleasepool(|| {
             let g = Kernels::new()?;
 
@@ -127,12 +131,65 @@ impl<M: std::ops::Deref<Target = PokkaModel>> MetalEngine<M> {
                 capacity,
                 transformer: transformer::Transformer::new(
                     &g,
-                    &model,
+                    model,
                     capacity.next_multiple_of(32),
                 )?,
-                flow: flow::Flow::new(&g, &model)?,
-                vocos: vocos::Vocos::new(&g, &model)?,
-                model,
+                flow: flow::Flow::new(&g, model)?,
+                vocos: vocos::Vocos::new(&g, model)?,
+                bos_emb: model.bos_emb.clone(),
+                latents: g.scratch(capacity * 32 * 4),
+                noise_buf: g.shared_bytes(capacity * 32 * 4),
+                prev_buf: g.shared_bytes(32 * 2),
+                outputs: std::array::from_fn(|_| Output {
+                    pcm: g.readback(MAX_BATCH * FRAME),
+                    eos: g.readback(capacity),
+                }),
+                g,
+            })
+        })
+    }
+
+    /// Consume a CPU `PokkaModel`, freeing CPU transformer layers and embeddings
+    /// progressively as they are uploaded to Metal to minimize both peak and
+    /// steady-state RAM. Returns the intact model on any validation or upload failure.
+    pub fn from_owned(
+        mut model: Box<PokkaModel>,
+        capacity: usize,
+    ) -> Result<Self, (Box<PokkaModel>, String)> {
+        if let Err(e) = Self::validate(&model, capacity) {
+            return Err((model, e));
+        }
+        autoreleasepool(|| {
+            let g = match Kernels::new() {
+                Ok(g) => g,
+                Err(e) => return Err((model, e)),
+            };
+            // Upload smaller components first while `model` is still completely intact,
+            // so any error returns an unmutated `PokkaModel` for fallback backends.
+            let flow = match flow::Flow::new(&g, &model) {
+                Ok(f) => f,
+                Err(e) => return Err((model, e)),
+            };
+            let vocos = match vocos::Vocos::new(&g, &model) {
+                Ok(v) => v,
+                Err(e) => return Err((model, e)),
+            };
+            let bos_emb = model.bos_emb.clone();
+            let transformer = match transformer::Transformer::from_owned(
+                &g,
+                &mut model,
+                capacity.next_multiple_of(32),
+            ) {
+                Ok(t) => t,
+                Err(e) => return Err((model, e)),
+            };
+            drop(model);
+            Ok(Self {
+                capacity,
+                transformer,
+                flow,
+                vocos,
+                bos_emb,
                 latents: g.scratch(capacity * 32 * 4),
                 noise_buf: g.shared_bytes(capacity * 32 * 4),
                 prev_buf: g.shared_bytes(32 * 2),
@@ -239,9 +296,7 @@ impl<M: std::ops::Deref<Target = PokkaModel>> MetalEngine<M> {
             if limit == 0 {
                 return Ok(stats);
             }
-            let prefill = self
-                .transformer
-                .prefill(&self.g, ids, voice, voice_frames);
+            let prefill = self.transformer.prefill(&self.g, ids, voice, voice_frames);
             let mut rng = SimpleRng::new(params.seed);
             let std_dev = params.temp.max(0.).sqrt();
             let first_end = 3.min(limit);
@@ -265,7 +320,7 @@ impl<M: std::ops::Deref<Target = PokkaModel>> MetalEngine<M> {
             let prev_dst = unsafe {
                 std::slice::from_raw_parts_mut(self.prev_buf.contents().cast::<u16>(), 32)
             };
-            for (o, &v) in prev_dst.iter_mut().zip(&self.model.bos_emb) {
+            for (o, &v) in prev_dst.iter_mut().zip(&self.bos_emb) {
                 *o = half::f16::from_f32(v).to_bits();
             }
             let prepare = |start, end, index| {

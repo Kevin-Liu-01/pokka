@@ -282,15 +282,14 @@ pub struct MimiEncoder {
     backend: Backend,
 }
 impl MimiEncoder {
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
-        let st = SafeTensors::parse(bytes)?;
+    fn from_safetensors(st: &SafeTensors<'_>) -> Result<Self, String> {
         let mut stages = Vec::new();
         for (i, stride) in [4, 5, 6].into_iter().enumerate() {
             let d = 64 << i;
             let name = format!("encoder.layers.{i}");
             stages.push([
                 Conv::new(
-                    &st,
+                    st,
                     &format!("{name}.residuals.0.block.0"),
                     d,
                     d / 2,
@@ -299,7 +298,7 @@ impl MimiEncoder {
                     true,
                 )?,
                 Conv::new(
-                    &st,
+                    st,
                     &format!("{name}.residuals.0.block.1"),
                     d / 2,
                     d,
@@ -308,7 +307,7 @@ impl MimiEncoder {
                     true,
                 )?,
                 Conv::new(
-                    &st,
+                    st,
                     &format!("{name}.downsample"),
                     d,
                     d * 2,
@@ -323,13 +322,26 @@ impl MimiEncoder {
                 precision: Precision {
                     fp16: st.info("mimi.encoder.init_conv1d.conv.conv.weight")?.dtype == DType::F16,
                 },
-                input: Conv::new(&st, "encoder.init_conv1d", 1, 64, 7, 1, true)?,
+                input: Conv::new(st, "encoder.init_conv1d", 1, 64, 7, 1, true)?,
                 stages,
-                output: Conv::new(&st, "encoder.final_conv1d", 512, 512, 3, 1, true)?,
-                blocks: [Block::new(&st, 0)?, Block::new(&st, 1)?],
-                downsample: Conv::new(&st, "downsample.conv", 512, 32, 32, 16, false)?,
+                output: Conv::new(st, "encoder.final_conv1d", 512, 512, 3, 1, true)?,
+                blocks: [Block::new(st, 0)?, Block::new(st, 1)?],
+                downsample: Conv::new(st, "downsample.conv", 512, 32, 32, 16, false)?,
             }),
         })
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let st = SafeTensors::parse(bytes)?;
+        Self::from_safetensors(&st)
+    }
+
+    /// Load Mimi encoder weights directly from a safetensors file without reading
+    /// the rest of the bundle into RAM.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_file(path: impl AsRef<std::path::Path>) -> Result<Self, String> {
+        let st = SafeTensors::open(path)?;
+        Self::from_safetensors(&st)
     }
     /// Upload the full Mimi encoder (SEANet convs, encoder transformer, and
     /// latent downsampler) onto Metal for single-command-buffer GPU execution.
@@ -422,11 +434,17 @@ mod tests {
             Block {
                 norm: [
                     (
-                        rand_vec(seed, 512, 0.2).into_iter().map(|v| 1.0 + v).collect(),
+                        rand_vec(seed, 512, 0.2)
+                            .into_iter()
+                            .map(|v| 1.0 + v)
+                            .collect(),
                         rand_vec(seed, 512, 0.02),
                     ),
                     (
-                        rand_vec(seed, 512, 0.2).into_iter().map(|v| 1.0 + v).collect(),
+                        rand_vec(seed, 512, 0.2)
+                            .into_iter()
+                            .map(|v| 1.0 + v)
+                            .collect(),
                         rand_vec(seed, 512, 0.02),
                     ),
                 ],
@@ -484,7 +502,10 @@ mod tests {
             let rms = (sq_err / ref_out.len() as f64).sqrt();
             let cos = dot / (na.sqrt() * nb.sqrt());
             eprintln!("synthetic Mimi parity (n={n_samples}): max_abs={max_abs:.6}, rms={rms:.6}, cos={cos:.8}");
-            assert!(max_abs < 2e-2, "max_abs={max_abs} too large for n={n_samples}");
+            assert!(
+                max_abs < 2e-2,
+                "max_abs={max_abs} too large for n={n_samples}"
+            );
             assert!(rms < 2e-3, "rms={rms} too large for n={n_samples}");
             assert!(cos > 0.9999, "cos={cos} too low for n={n_samples}");
         }

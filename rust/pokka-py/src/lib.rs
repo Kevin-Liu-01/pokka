@@ -87,9 +87,9 @@ impl PyPokkaEngine {
                 let encoder = self
                     .encoder
                     .get_or_init(|| {
-                        let bytes = std::fs::read(self.bundle.join("model.safetensors"))
-                            .map_err(|e| e.to_string())?;
-                        let encoder = pokka_core::mimi::MimiEncoder::from_bytes(&bytes)?;
+                        let encoder = pokka_core::mimi::MimiEncoder::from_file(
+                            self.bundle.join("model.safetensors"),
+                        )?;
                         #[cfg(all(
                             feature = "wgpu-gpu",
                             target_os = "macos",
@@ -180,11 +180,10 @@ impl PyPokkaEngine {
         let voice_key = voice.unwrap_or(lang);
         let (_, v_lat) = self
             .runtime
-            .model
             .resolve_voice(voice_key, eff_var)
             .map_err(PyRuntimeError::new_err)?;
-        let max_tok = max_tokens_per_chunk
-            .unwrap_or_else(|| pokka_core::chunking::default_max_tokens(lang));
+        let max_tok =
+            max_tokens_per_chunk.unwrap_or_else(|| pokka_core::chunking::default_max_tokens(lang));
         let plan = pokka_core::chunking::split(text, max_tok, true, 25, |s| {
             processing::encode(py, fe, lang, s, eff_var).map(|tokens| tokens.len())
         })?;
@@ -236,9 +235,7 @@ impl PyPokkaEngine {
     }
 
     fn list_voices(&self) -> Vec<String> {
-        let mut keys: Vec<String> = self.runtime.model.preset_voices.keys().cloned().collect();
-        keys.sort();
-        keys
+        self.runtime.list_voices()
     }
 
     #[pyo3(signature = (
@@ -270,7 +267,6 @@ impl PyPokkaEngine {
     ) -> PyResult<(Bound<'py, PyArray1<f32>>, Bound<'py, PyDict>)> {
         let (_, voice) = self
             .runtime
-            .model
             .resolve_voice(voice, variety)
             .map_err(PyRuntimeError::new_err)?;
         let params = GenParams {

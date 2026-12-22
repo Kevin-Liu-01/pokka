@@ -149,11 +149,14 @@ pub fn resolve_en_heteronym<'a>(
 
 pub struct EnPosTagger {
     classes: Vec<String>,
-    tagdict: HashMap<String, usize>,
-    /// Feature string -> range `(start, len)` into flat `weights_data`.
-    feat_index: HashMap<String, (u32, u8)>,
+    /// Shared UTF-8 byte arena for `tagdict` words and `feat_index` feature keys.
+    arena: Box<[u8]>,
+    /// Sorted by word bytes: `(off, len, class_idx)`.
+    tagdict: Box<[(u32, u8, u8)]>,
+    /// Sorted by feature bytes: `(off, len, weight_start, weight_len)`.
+    feat_index: Box<[(u32, u16, u32, u8)]>,
     /// Flat packed `(tag_idx, weight_i8)` entries for cache-friendly, low-overhead lookup.
-    weights_data: Vec<(u8, i8)>,
+    weights_data: Box<[(u8, i8)]>,
 }
 
 impl EnPosTagger {
@@ -181,15 +184,14 @@ impl EnPosTagger {
         let n_classes = u16::from_le_bytes([data[6], data[7]]) as usize;
         let mut pos = 8usize;
 
-        let read_str = |pos: &mut usize, len: usize| -> Result<String, String> {
+        let read_slice = |pos: &mut usize, len: usize| -> Result<&[u8], String> {
             if *pos + len > data.len() {
                 return Err("Unexpected EOF in en_pos binary".to_string());
             }
-            let s = std::str::from_utf8(&data[*pos..*pos + len])
-                .map_err(|e| format!("Invalid UTF-8 in en_pos binary: {e}"))?
-                .to_string();
+            let raw = &data[*pos..*pos + len];
+            std::str::from_utf8(raw).map_err(|e| format!("Invalid UTF-8 in en_pos binary: {e}"))?;
             *pos += len;
-            Ok(s)
+            Ok(raw)
         };
 
         let mut classes = Vec::with_capacity(n_classes);
@@ -199,27 +201,32 @@ impl EnPosTagger {
             }
             let clen = data[pos] as usize;
             pos += 1;
-            classes.push(read_str(&mut pos, clen)?);
+            let raw = read_slice(&mut pos, clen)?;
+            classes.push(std::str::from_utf8(raw).unwrap().to_string());
         }
+
+        let mut arena = Vec::with_capacity(data.len() / 2);
 
         if pos + 4 > data.len() {
             return Err("Unexpected EOF reading tagdict count".to_string());
         }
         let n_tagdict = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
         pos += 4;
-        let mut tagdict = HashMap::with_capacity(n_tagdict);
+        let mut tagdict = Vec::with_capacity(n_tagdict);
         for _ in 0..n_tagdict {
             if pos + 2 > data.len() {
                 return Err("Unexpected EOF reading tagdict entry".to_string());
             }
-            let wlen = data[pos] as usize;
-            let tag_idx = data[pos + 1] as usize;
+            let wlen = data[pos];
+            let tag_idx = data[pos + 1];
             pos += 2;
-            if tag_idx >= n_classes {
+            if (tag_idx as usize) >= n_classes {
                 return Err("Out-of-range tag_idx in tagdict".to_string());
             }
-            let word = read_str(&mut pos, wlen)?;
-            tagdict.insert(word, tag_idx);
+            let raw = read_slice(&mut pos, wlen as usize)?;
+            let off = u32::try_from(arena.len()).map_err(|_| "en_pos arena overflow")?;
+            arena.extend_from_slice(raw);
+            tagdict.push((off, wlen, tag_idx));
         }
 
         if pos + 4 > data.len() {
@@ -227,16 +234,18 @@ impl EnPosTagger {
         }
         let n_features = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
         pos += 4;
-        let mut feat_index = HashMap::with_capacity(n_features);
+        let mut feat_index = Vec::with_capacity(n_features);
         let mut weights_data = Vec::with_capacity(n_features * 3);
         for _ in 0..n_features {
             if pos + 3 > data.len() {
                 return Err("Unexpected EOF reading feature header".to_string());
             }
-            let flen = u16::from_le_bytes([data[pos], data[pos + 1]]) as usize;
+            let flen = u16::from_le_bytes([data[pos], data[pos + 1]]);
             let nw = data[pos + 2];
             pos += 3;
-            let feat = read_str(&mut pos, flen)?;
+            let raw = read_slice(&mut pos, flen as usize)?;
+            let off = u32::try_from(arena.len()).map_err(|_| "en_pos arena overflow")?;
+            arena.extend_from_slice(raw);
             let start = weights_data.len() as u32;
             let need = (nw as usize) * 2;
             if pos + need > data.len() {
@@ -251,20 +260,47 @@ impl EnPosTagger {
                 }
                 weights_data.push((ci, w));
             }
-            feat_index.insert(feat, (start, nw));
+            feat_index.push((off, flen, start, nw));
         }
+
+        let arena = arena.into_boxed_slice();
+        tagdict.sort_unstable_by(|&(o1, l1, _), &(o2, l2, _)| {
+            arena[o1 as usize..o1 as usize + l1 as usize]
+                .cmp(&arena[o2 as usize..o2 as usize + l2 as usize])
+        });
+        feat_index.sort_unstable_by(|&(o1, l1, _, _), &(o2, l2, _, _)| {
+            arena[o1 as usize..o1 as usize + l1 as usize]
+                .cmp(&arena[o2 as usize..o2 as usize + l2 as usize])
+        });
 
         Ok(Self {
             classes,
-            tagdict,
-            feat_index,
-            weights_data,
+            arena,
+            tagdict: tagdict.into_boxed_slice(),
+            feat_index: feat_index.into_boxed_slice(),
+            weights_data: weights_data.into_boxed_slice(),
         })
     }
 
     #[inline]
+    fn get_tagdict(&self, word: &str) -> Option<usize> {
+        let target = word.as_bytes();
+        let idx = self
+            .tagdict
+            .binary_search_by(|&(o, l, _)| {
+                self.arena[o as usize..o as usize + l as usize].cmp(target)
+            })
+            .ok()?;
+        Some(self.tagdict[idx].2 as usize)
+    }
+
+    #[inline]
     fn add_feat(&self, feat: &str, scores: &mut [i32]) {
-        if let Some(&(start, nw)) = self.feat_index.get(feat) {
+        let target = feat.as_bytes();
+        if let Ok(idx) = self.feat_index.binary_search_by(|&(o, l, _, _)| {
+            self.arena[o as usize..o as usize + l as usize].cmp(target)
+        }) {
+            let &(_, _, start, nw) = &self.feat_index[idx];
             let s = start as usize;
             for &(ci, w) in &self.weights_data[s..s + nw as usize] {
                 scores[ci as usize] += w as i32;
@@ -295,7 +331,7 @@ impl EnPosTagger {
         let mut buf = String::with_capacity(64);
 
         for (j, &tok) in tokens.iter().enumerate() {
-            let tag_str: &'a str = if let Some(&ci) = self.tagdict.get(tok) {
+            let tag_str: &'a str = if let Some(ci) = self.get_tagdict(tok) {
                 self.classes[ci].as_str()
             } else {
                 scores.fill(0);
@@ -388,25 +424,67 @@ mod tests {
             ("VBN", Some("ɹˈɛd")),
             ("VBP", Some("ɹˈɛd")),
         ]);
-        assert_eq!(resolve_en_heteronym("read", &read_e, "VBD", None), Some("ɹˈɛd"));
-        assert_eq!(resolve_en_heteronym("read", &read_e, "VBN", None), Some("ɹˈɛd"));
-        assert_eq!(resolve_en_heteronym("read", &read_e, "JJ", None), Some("ɹˈɛd"));
+        assert_eq!(
+            resolve_en_heteronym("read", &read_e, "VBD", None),
+            Some("ɹˈɛd")
+        );
+        assert_eq!(
+            resolve_en_heteronym("read", &read_e, "VBN", None),
+            Some("ɹˈɛd")
+        );
+        assert_eq!(
+            resolve_en_heteronym("read", &read_e, "JJ", None),
+            Some("ɹˈɛd")
+        );
         // VBP MUST fall back to DEFAULT (present tense), NOT past tense!
-        assert_eq!(resolve_en_heteronym("read", &read_e, "VBP", None), Some("ɹˈid"));
-        assert_eq!(resolve_en_heteronym("read", &read_e, "VB", None), Some("ɹˈid"));
+        assert_eq!(
+            resolve_en_heteronym("read", &read_e, "VBP", None),
+            Some("ɹˈid")
+        );
+        assert_eq!(
+            resolve_en_heteronym("read", &read_e, "VB", None),
+            Some("ɹˈid")
+        );
 
         let used_e = map_of(&[("DEFAULT", Some("jˈuzd")), ("VBD", Some("jˈust"))]);
-        assert_eq!(resolve_en_heteronym("used", &used_e, "VBD", Some("to")), Some("jˈust"));
-        assert_eq!(resolve_en_heteronym("used", &used_e, "VBD", Some("TO")), Some("jˈust"));
-        assert_eq!(resolve_en_heteronym("used", &used_e, "VBD", Some("a")), Some("jˈuzd"));
-        assert_eq!(resolve_en_heteronym("used", &used_e, "VBD", None), Some("jˈuzd"));
+        assert_eq!(
+            resolve_en_heteronym("used", &used_e, "VBD", Some("to")),
+            Some("jˈust")
+        );
+        assert_eq!(
+            resolve_en_heteronym("used", &used_e, "VBD", Some("TO")),
+            Some("jˈust")
+        );
+        assert_eq!(
+            resolve_en_heteronym("used", &used_e, "VBD", Some("a")),
+            Some("jˈuzd")
+        );
+        assert_eq!(
+            resolve_en_heteronym("used", &used_e, "VBD", None),
+            Some("jˈuzd")
+        );
 
         let polish_e = map_of(&[("ADJ", Some("pˈOlɪʃ")), ("VERB", Some("pˈɑlɪʃ"))]);
-        assert_eq!(resolve_en_heteronym("Polish", &polish_e, "JJ", None), Some("pˈOlɪʃ"));
-        assert_eq!(resolve_en_heteronym("Polish", &polish_e, "NNP", None), Some("pˈOlɪʃ"));
-        assert_eq!(resolve_en_heteronym("Polish", &polish_e, "VB", None), Some("pˈɑlɪʃ"));
-        assert_eq!(resolve_en_heteronym("polish", &polish_e, "NN", None), Some("pˈɑlɪʃ"));
-        assert_eq!(resolve_en_heteronym("polish", &polish_e, "VB", None), Some("pˈɑlɪʃ"));
+        assert_eq!(
+            resolve_en_heteronym("Polish", &polish_e, "JJ", None),
+            Some("pˈOlɪʃ")
+        );
+        assert_eq!(
+            resolve_en_heteronym("Polish", &polish_e, "NNP", None),
+            Some("pˈOlɪʃ")
+        );
+        assert_eq!(
+            resolve_en_heteronym("Polish", &polish_e, "VB", None),
+            Some("pˈɑlɪʃ")
+        );
+        assert_eq!(
+            resolve_en_heteronym("polish", &polish_e, "NN", None),
+            Some("pˈɑlɪʃ")
+        );
+        assert_eq!(
+            resolve_en_heteronym("polish", &polish_e, "VB", None),
+            Some("pˈɑlɪʃ")
+        );
 
         let aa_e = map_of(&[("DEFAULT", Some("ˈɑˌɑ")), ("NOUN", None)]);
         assert_eq!(resolve_en_heteronym("AA", &aa_e, "NNP", None), None);

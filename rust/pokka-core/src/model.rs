@@ -9,6 +9,33 @@ use std::path::Path;
 
 pub use crate::sampling::SimpleRng;
 
+/// Resolve a preset voice ID, language code, or accent/variety against loaded voice presets.
+pub fn resolve_voice<'a>(
+    voices_registry: Option<&VoicesRegistry>,
+    preset_voices: &'a HashMap<String, (usize, Vec<f32>)>,
+    voice_or_lang: &str,
+    variety: Option<&str>,
+) -> Result<(usize, &'a [f32]), String> {
+    if let Some((n, v)) = preset_voices.get(voice_or_lang) {
+        return Ok((*n, v.as_slice()));
+    }
+    if let Some(reg) = voices_registry {
+        if let Some(var) = variety {
+            if let Some(vid) = reg.default_by_variety.get(var) {
+                if let Some((n, v)) = preset_voices.get(vid) {
+                    return Ok((*n, v.as_slice()));
+                }
+            }
+        }
+        if let Some(vid) = reg.default_by_lang.get(voice_or_lang) {
+            if let Some((n, v)) = preset_voices.get(vid) {
+                return Ok((*n, v.as_slice()));
+            }
+        }
+    }
+    Err(format!("Voice preset '{voice_or_lang}' not found"))
+}
+
 /// Lightweight wall-clock timer (no-op on `wasm32` where `std::time::Instant` panics).
 pub(crate) struct Timer {
     #[cfg(not(target_arch = "wasm32"))]
@@ -75,7 +102,8 @@ pub struct GenStats {
 
 pub struct PokkaModel {
     pub config: BundleConfig,
-    pub embed_weight: Vec<f32>,
+    /// Token embedding table stored as IEEE-754 `f16` bit patterns (`[embed_rows * d_model]`).
+    pub embed_weight: Vec<u16>,
     pub embed_rows: usize,
     pub bos_before_voice: Vec<f32>,
     pub speaker_proj: QLinear,
@@ -94,33 +122,28 @@ pub struct PokkaModel {
 }
 
 impl PokkaModel {
-    /// Load a Pokka v5 model from in-memory bytes (`config.json` + `model.safetensors`).
-    /// Works identically on native CPU and in browser WASM!
-    pub fn from_bytes(
-        config_json: &str,
-        weights_bytes: &[u8],
+    fn from_safetensors(
+        config: BundleConfig,
+        st: &SafeTensors<'_>,
         quantize_flow_to_q8: bool,
     ) -> Result<Self, String> {
-        let config: BundleConfig =
-            serde_json::from_str(config_json).map_err(|e| format!("Invalid config.json: {e}"))?;
-        let st = SafeTensors::parse(weights_bytes)?;
         let arch = &config.arch;
 
-        let (emb_shape, embed_weight) = st.load_f32("flow_lm.conditioner.embed.weight")?;
+        let (emb_shape, embed_weight) = st.load_f16_bits("flow_lm.conditioner.embed.weight")?;
         let embed_rows = emb_shape[0];
         let (_, bos_before_voice) = st.load_f32("flow_lm.bos_before_voice")?;
         let (sp_shape, sp_w) = st.load_f32("flow_lm.speaker_proj_weight")?;
         let speaker_proj = QLinear::from_dense(sp_shape[1], sp_shape[0], sp_w, None);
-        let input_linear = QLinear::load(&st, "flow_lm.input_linear", false)?;
-        let transformer = V4Transformer::load(&st, arch)?;
+        let input_linear = QLinear::load(st, "flow_lm.input_linear", false)?;
+        let transformer = V4Transformer::load(st, arch)?;
         let (_, out_norm) = st.load_f32("flow_lm.out_norm.weight")?;
         let z_proj = if arch.z_dim.is_some() && st.contains("flow_lm.z_proj.weight") {
-            Some(QLinear::load(&st, "flow_lm.z_proj", false)?)
+            Some(QLinear::load(st, "flow_lm.z_proj", false)?)
         } else {
             None
         };
-        let out_eos = QLinear::load(&st, "flow_lm.out_eos", true)?;
-        let flow_net = FlowNet::load(&st, arch, quantize_flow_to_q8)?;
+        let out_eos = QLinear::load(st, "flow_lm.out_eos", true)?;
+        let flow_net = FlowNet::load(st, arch, quantize_flow_to_q8)?;
         let (_, bos_emb) = st.load_f32("flow_lm.bos_emb")?;
         let (_, emb_mean) = st.load_f32("flow_lm.emb_mean")?;
         let (_, emb_std) = st.load_f32("flow_lm.emb_std")?;
@@ -129,7 +152,7 @@ impl PokkaModel {
             .vocos
             .as_ref()
             .ok_or_else(|| "Bundle config missing vocos section".to_string())?;
-        let vocos = CausalVocos::load(&st, &vocos_sec.config)?;
+        let vocos = CausalVocos::load(st, &vocos_sec.config)?;
 
         Ok(Self {
             config,
@@ -152,14 +175,38 @@ impl PokkaModel {
         })
     }
 
+    /// Load a Pokka v5 model from in-memory bytes (`config.json` + `model.safetensors`).
+    /// Works identically on native CPU and in browser WASM!
+    pub fn from_bytes(
+        config_json: &str,
+        weights_bytes: &[u8],
+        quantize_flow_to_q8: bool,
+    ) -> Result<Self, String> {
+        let config: BundleConfig =
+            serde_json::from_str(config_json).map_err(|e| format!("Invalid config.json: {e}"))?;
+        let st = SafeTensors::parse(weights_bytes)?;
+        Self::from_safetensors(config, &st, quantize_flow_to_q8)
+    }
+
     /// Load a Pokka v5 bundle directory (config.json, model.safetensors, voices/).
     pub fn from_dir(dir: impl AsRef<Path>, quantize_flow_to_q8: bool) -> Result<Self, String> {
         let dir = dir.as_ref();
         let cfg_str = std::fs::read_to_string(dir.join("config.json"))
             .map_err(|e| format!("Failed to read config.json: {e}"))?;
-        let weights_bytes = std::fs::read(dir.join("model.safetensors"))
-            .map_err(|e| format!("Failed to read model.safetensors: {e}"))?;
-        let mut model = Self::from_bytes(&cfg_str, &weights_bytes, quantize_flow_to_q8)?;
+        let config: BundleConfig =
+            serde_json::from_str(&cfg_str).map_err(|e| format!("Invalid config.json: {e}"))?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut model = {
+            let st = SafeTensors::open(dir.join("model.safetensors"))?;
+            Self::from_safetensors(config, &st, quantize_flow_to_q8)?
+        };
+        #[cfg(target_arch = "wasm32")]
+        let mut model = {
+            let weights_bytes = std::fs::read(dir.join("model.safetensors"))
+                .map_err(|e| format!("Failed to read model.safetensors: {e}"))?;
+            let st = SafeTensors::parse(&weights_bytes)?;
+            Self::from_safetensors(config, &st, quantize_flow_to_q8)?
+        };
 
         let voices_dir = dir.join(&model.config.voices_dir);
         if voices_dir.is_dir() {
@@ -209,24 +256,12 @@ impl PokkaModel {
         voice_or_lang: &str,
         variety: Option<&str>,
     ) -> Result<(usize, &'a [f32]), String> {
-        if let Some((n, v)) = self.preset_voices.get(voice_or_lang) {
-            return Ok((*n, v.as_slice()));
-        }
-        if let Some(reg) = &self.voices_registry {
-            if let Some(var) = variety {
-                if let Some(vid) = reg.default_by_variety.get(var) {
-                    if let Some((n, v)) = self.preset_voices.get(vid) {
-                        return Ok((*n, v.as_slice()));
-                    }
-                }
-            }
-            if let Some(vid) = reg.default_by_lang.get(voice_or_lang) {
-                if let Some((n, v)) = self.preset_voices.get(vid) {
-                    return Ok((*n, v.as_slice()));
-                }
-            }
-        }
-        Err(format!("Voice preset '{voice_or_lang}' not found"))
+        resolve_voice(
+            self.voices_registry.as_ref(),
+            &self.preset_voices,
+            voice_or_lang,
+            variety,
+        )
     }
 
     /// Run streaming token-to-PCM synthesis, invoking `on_chunk(&[f32])` for each emitted PCM chunk.
@@ -288,7 +323,12 @@ impl PokkaModel {
             let idx = (tid as usize).min(self.embed_rows - 1);
             let dst =
                 &mut prefix[(1 + voice_frames + i) * d_model..(2 + voice_frames + i) * d_model];
-            dst.copy_from_slice(&self.embed_weight[idx * d_model..(idx + 1) * d_model]);
+            for (d, &bits) in dst
+                .iter_mut()
+                .zip(&self.embed_weight[idx * d_model..(idx + 1) * d_model])
+            {
+                *d = half::f16::from_bits(bits).to_f32();
+            }
         }
 
         let init_cap = if p_c + 64 <= 256 {

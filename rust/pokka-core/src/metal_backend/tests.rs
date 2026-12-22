@@ -1,11 +1,6 @@
 use super::*;
 
-fn synth(
-    engine: &mut MetalEngine<&PokkaModel>,
-    voice: &[f32],
-    tokens: &[u32],
-    params: &GenParams,
-) -> Vec<f32> {
+fn synth(engine: &mut MetalEngine, voice: &[f32], tokens: &[u32], params: &GenParams) -> Vec<f32> {
     let mut pcm = Vec::new();
     let mut sizes = Vec::new();
     let stats = engine
@@ -192,7 +187,13 @@ fn pseudo_vec(seed: &mut u64, n: usize, scale: f32) -> Vec<f32> {
     out
 }
 
-fn make_qlinear(seed: &mut u64, in_dim: usize, out_dim: usize, bits: usize, bias: bool) -> crate::ops::QLinear {
+fn make_qlinear(
+    seed: &mut u64,
+    in_dim: usize,
+    out_dim: usize,
+    bits: usize,
+    bias: bool,
+) -> crate::ops::QLinear {
     let scale = 0.5 / (in_dim as f32).sqrt();
     let w = pseudo_vec(seed, in_dim * out_dim, scale);
     let b = bias.then(|| pseudo_vec(seed, out_dim, 0.02));
@@ -211,7 +212,11 @@ fn make_qlinear(seed: &mut u64, in_dim: usize, out_dim: usize, bits: usize, bias
                     let grp = &row[g * gs..(g + 1) * gs];
                     let vmin = grp.iter().copied().fold(f32::INFINITY, f32::min);
                     let vmax = grp.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                    let sc = if vmax - vmin > 1e-12 { (vmax - vmin) / 15.0 } else { 1.0 };
+                    let sc = if vmax - vmin > 1e-12 {
+                        (vmax - vmin) / 15.0
+                    } else {
+                        1.0
+                    };
                     scales[r * ng + g] = sc;
                     qbiases[r * ng + g] = vmin;
                     for k in (0..gs).step_by(2) {
@@ -288,11 +293,21 @@ pub(crate) fn synthetic_model(
                 head_dim: 64,
                 scale: 0.125,
                 gated_attn: true,
-                in_proj: make_qlinear(&mut seed, d_model, 2 * (d_model + kv_dim), backbone_bits, false),
+                in_proj: make_qlinear(
+                    &mut seed,
+                    d_model,
+                    2 * (d_model + kv_dim),
+                    backbone_bits,
+                    false,
+                ),
                 out_proj: make_qlinear(&mut seed, d_model, d_model, backbone_bits, false),
                 q_norm: Some(vec![1.0; 64]),
                 k_norm: Some(vec![1.0; 64]),
-                v_res_lam: if i == 0 { None } else { Some(vec![0.25; num_kv_heads]) },
+                v_res_lam: if i == 0 {
+                    None
+                } else {
+                    Some(vec![0.25; num_kv_heads])
+                },
                 return_v: i == 0,
             },
             norm2: vec![1.0; d_model],
@@ -411,7 +426,10 @@ pub(crate) fn synthetic_model(
             voices_dir: "voices".into(),
             frontend_assets_dir: "assets".into(),
         },
-        embed_weight: pseudo_vec(&mut seed, 64 * d_model, 0.2),
+        embed_weight: pseudo_vec(&mut seed, 64 * d_model, 0.2)
+            .into_iter()
+            .map(|v| half::f16::from_f32(v).to_bits())
+            .collect(),
         embed_rows: 64,
         bos_before_voice: pseudo_vec(&mut seed, d_model, 0.2),
         speaker_proj: make_qlinear(&mut seed, 32, d_model, 32, false),
@@ -512,16 +530,34 @@ fn metal_op_profile() {
         };
         measure("decode_full_step", &|p| {
             let z = engine.transformer.step(p, prefix, &prev);
-            engine.flow.step(p, 0, z, &noise, &prev, &engine.latents, &engine.outputs[0].eos);
+            engine.flow.step(
+                p,
+                0,
+                z,
+                &noise,
+                &prev,
+                &engine.latents,
+                &engine.outputs[0].eos,
+            );
         });
         measure("decode_transformer_only", &|p| {
             engine.transformer.step(p, prefix, &prev);
         });
         measure("decode_flow_only", &|p| {
-            engine.flow.step(p, 0, z_half, &noise, &prev, &engine.latents, &engine.outputs[0].eos);
+            engine.flow.step(
+                p,
+                0,
+                z_half,
+                &noise,
+                &prev,
+                &engine.latents,
+                &engine.outputs[0].eos,
+            );
         });
         measure("vocos_4frame_chunk", &|p| {
-            engine.vocos.encode(p, &engine.latents, 3, 7, false, &engine.outputs[0].pcm);
+            engine
+                .vocos
+                .encode(p, &engine.latents, 3, 7, false, &engine.outputs[0].pcm);
         });
         // Per-op breakdown inside 1 transformer layer (scaled by num_layers)
         let n_layers = engine.transformer.layers.len() as f64;
@@ -536,38 +572,93 @@ fn metal_op_profile() {
             1u32,
             0.125f32.to_bits(),
         ];
-        eprintln!("--- Transformer x{} layers (decode T=1, kv={prefix}) ---", n_layers as usize);
+        eprintln!(
+            "--- Transformer x{} layers (decode T=1, kv={prefix}) ---",
+            n_layers as usize
+        );
         let measure_x = |label: &str, mult: f64, f: &dyn Fn(&kernels::Pass)| {
             let cmd = g.queue.new_command_buffer();
-            g.encode(cmd, |p| for _ in 0..10 { f(p); });
+            g.encode(cmd, |p| {
+                for _ in 0..10 {
+                    f(p);
+                }
+            });
             cmd.commit();
             wait(cmd).unwrap();
             let mut times = Vec::new();
             for _ in 0..9 {
                 let cmd = g.queue.new_command_buffer();
-                g.encode(cmd, |p| for _ in 0..16 { f(p); });
+                g.encode(cmd, |p| {
+                    for _ in 0..16 {
+                        f(p);
+                    }
+                });
                 cmd.commit();
                 wait(cmd).unwrap();
                 times.push(gpu_ms(cmd) * 1000.0 / 16.0 * mult);
             }
             times.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            eprintln!("  {label:28}: {:7.1} us (x{mult:.0})", times[times.len() / 2]);
+            eprintln!(
+                "  {label:28}: {:7.1} us (x{mult:.0})",
+                times[times.len() / 2]
+            );
         };
         let rms_threads = engine.transformer.d / 4;
-        measure_x("qkv (apply)", n_layers, &|p| l.qkv.apply(p, &engine.transformer.norm, &engine.transformer.proj, 1));
-        measure_x("attend_decode (fused kv)", n_layers, &|p| {
-            p.run("attend_decode", &[&engine.transformer.proj, &l.q, &l.k, &l.lambda, &engine.transformer.first, &l.keys, &l.values, &engine.transformer.attn], &shape, engine.transformer.d / 64, 1, 256);
+        measure_x("qkv (apply)", n_layers, &|p| {
+            l.qkv
+                .apply(p, &engine.transformer.norm, &engine.transformer.proj, 1)
         });
-        measure_x("output (apply)", n_layers, &|p| l.output.apply(p, &engine.transformer.attn, &engine.transformer.delta, 1));
+        measure_x("attend_decode (fused kv)", n_layers, &|p| {
+            p.run(
+                "attend_decode",
+                &[
+                    &engine.transformer.proj,
+                    &l.q,
+                    &l.k,
+                    &l.lambda,
+                    &engine.transformer.first,
+                    &l.keys,
+                    &l.values,
+                    &engine.transformer.attn,
+                ],
+                &shape,
+                engine.transformer.d / 64,
+                1,
+                256,
+            );
+        });
+        measure_x("output (apply)", n_layers, &|p| {
+            l.output
+                .apply(p, &engine.transformer.attn, &engine.transformer.delta, 1)
+        });
         measure_x("rms (2x/layer)", n_layers * 2.0, &|p| {
-            p.run("rms", &[&engine.transformer.x, &engine.transformer.delta, &l.post, &l.ff_norm, &engine.transformer.norm], &[engine.transformer.d as u32, 1], 1, 1, rms_threads);
+            p.run(
+                "rms",
+                &[
+                    &engine.transformer.x,
+                    &engine.transformer.delta,
+                    &l.post,
+                    &l.ff_norm,
+                    &engine.transformer.norm,
+                ],
+                &[engine.transformer.d as u32, 1],
+                1,
+                1,
+                rms_threads,
+            );
         });
         measure_x("up+swiglu (fused)", n_layers, &|p| {
             l.up.apply_swiglu(p, &engine.transformer.norm, &engine.transformer.act);
         });
-        measure_x("down (apply)", n_layers, &|p| l.down.apply(p, &engine.transformer.act, &engine.transformer.delta, 1));
+        measure_x("down (apply)", n_layers, &|p| {
+            l.down
+                .apply(p, &engine.transformer.act, &engine.transformer.delta, 1)
+        });
 
-        eprintln!("--- Transformer x{} COLD DRAM per-op breakdown ---", n_layers as usize);
+        eprintln!(
+            "--- Transformer x{} COLD DRAM per-op breakdown ---",
+            n_layers as usize
+        );
         let q8_bytes = |lin: &kernels::Linear| -> f64 {
             let elems = (lin.k * lin.n) as f64;
             match lin.bits {
@@ -602,32 +693,61 @@ fn metal_op_profile() {
             eprintln!("  {label:28}: {:7.1} us ({:5.1} GB/s)", med, gbps);
         };
         let layers = &engine.transformer.layers;
-        measure_cold("cold qkv (all layers)", layers.iter().map(|l| q8_bytes(&l.qkv)).sum(), &|p| {
-            for l in layers { l.qkv.apply(p, &engine.transformer.norm, &engine.transformer.proj, 1); }
-        });
-        measure_cold("cold output (all layers)", layers.iter().map(|l| q8_bytes(&l.output)).sum(), &|p| {
-            for l in layers { l.output.apply(p, &engine.transformer.attn, &engine.transformer.delta, 1); }
-        });
-        measure_cold("cold up+swiglu (all layers)", layers.iter().map(|l| q8_bytes(&l.up)).sum(), &|p| {
-            for l in layers { l.up.apply_swiglu(p, &engine.transformer.norm, &engine.transformer.act); }
-        });
-        measure_cold("cold down (all layers)", layers.iter().map(|l| q8_bytes(&l.down)).sum(), &|p| {
-            for l in layers { l.down.apply(p, &engine.transformer.act, &engine.transformer.delta, 1); }
-        });
+        measure_cold(
+            "cold qkv (all layers)",
+            layers.iter().map(|l| q8_bytes(&l.qkv)).sum(),
+            &|p| {
+                for l in layers {
+                    l.qkv
+                        .apply(p, &engine.transformer.norm, &engine.transformer.proj, 1);
+                }
+            },
+        );
+        measure_cold(
+            "cold output (all layers)",
+            layers.iter().map(|l| q8_bytes(&l.output)).sum(),
+            &|p| {
+                for l in layers {
+                    l.output
+                        .apply(p, &engine.transformer.attn, &engine.transformer.delta, 1);
+                }
+            },
+        );
+        measure_cold(
+            "cold up+swiglu (all layers)",
+            layers.iter().map(|l| q8_bytes(&l.up)).sum(),
+            &|p| {
+                for l in layers {
+                    l.up.apply_swiglu(p, &engine.transformer.norm, &engine.transformer.act);
+                }
+            },
+        );
+        measure_cold(
+            "cold down (all layers)",
+            layers.iter().map(|l| q8_bytes(&l.down)).sum(),
+            &|p| {
+                for l in layers {
+                    l.down
+                        .apply(p, &engine.transformer.act, &engine.transformer.delta, 1);
+                }
+            },
+        );
         // Diagnostic: test concurrent encoder (zero barriers between layers) on cold qkv to separate barrier vs kernel BW!
         {
             let qkv_bytes: f64 = layers.iter().map(|l| q8_bytes(&l.qkv)).sum();
             let mut times = Vec::new();
             for rep in 0..11 {
                 let cmd = g.queue.new_command_buffer();
-                let enc = cmd.compute_command_encoder_with_dispatch_type(metal::MTLDispatchType::Concurrent);
+                let enc = cmd
+                    .compute_command_encoder_with_dispatch_type(metal::MTLDispatchType::Concurrent);
                 let p = kernels::Pass {
                     kernels: g,
                     enc,
                     last_pipe: std::cell::Cell::new(std::ptr::null()),
                 };
                 for l in layers {
-                    l.qkv.apply(&p, &engine.transformer.norm, &engine.transformer.proj, 1);
+                    l.qkv
+                        .apply(&p, &engine.transformer.norm, &engine.transformer.proj, 1);
                 }
                 enc.end_encoding();
                 cmd.commit();
@@ -638,39 +758,123 @@ fn metal_op_profile() {
             }
             times.sort_by(|a, b| a.partial_cmp(b).unwrap());
             let med = times[times.len() / 2];
-            eprintln!("  {:28}: {:7.1} us ({:5.1} GB/s)", "cold qkv (concurrent roof)", med, (qkv_bytes / 1e9) / (med / 1e6));
+            eprintln!(
+                "  {:28}: {:7.1} us ({:5.1} GB/s)",
+                "cold qkv (concurrent roof)",
+                med,
+                (qkv_bytes / 1e9) / (med / 1e6)
+            );
         }
         let qkv_bytes: f64 = layers.iter().map(|l| q8_bytes(&l.qkv)).sum();
         let up_bytes: f64 = layers.iter().map(|l| q8_bytes(&l.up)).sum();
         measure_cold("cold qkv+rms (all layers)", qkv_bytes, &|p| {
             for l in layers {
-                l.qkv.apply_q8_rms(p, &engine.transformer.x, &engine.transformer.delta, &l.ff_post, &l.norm, &engine.transformer.x2, &engine.transformer.proj, true);
+                l.qkv.apply_q8_rms(
+                    p,
+                    &engine.transformer.x,
+                    &engine.transformer.delta,
+                    &l.ff_post,
+                    &l.norm,
+                    &engine.transformer.x2,
+                    &engine.transformer.proj,
+                    true,
+                );
             }
         });
         measure_cold("cold up+swiglu+rms (all)", up_bytes, &|p| {
             for l in layers {
-                l.up.apply_q8_swiglu_rms(p, &engine.transformer.x, &engine.transformer.delta, &l.post, &l.ff_norm, &engine.transformer.x2, &engine.transformer.act);
+                l.up.apply_q8_swiglu_rms(
+                    p,
+                    &engine.transformer.x,
+                    &engine.transformer.delta,
+                    &l.post,
+                    &l.ff_norm,
+                    &engine.transformer.x2,
+                    &engine.transformer.act,
+                );
             }
         });
 
         eprintln!("--- FlowNet breakdown ---");
-        measure_x("flow input", 1.0, &|p| engine.flow.input.flow(p, &noise, &engine.flow.h, 0, false));
+        measure_x("flow input", 1.0, &|p| {
+            engine.flow.input.flow(p, &noise, &engine.flow.h, 0, false)
+        });
         measure_x("flow cond+eos+act (fused)", 1.0, &|p| {
             p.run(
                 "flow_cond_eos_act",
-                &[z_half, &engine.flow.cond.weight, &engine.flow.cond.affine, &engine.flow.cond.bias, &engine.flow.time, &engine.flow.y, &engine.flow.eos.weight, &engine.flow.eos.bias, &engine.outputs[0].eos],
-                &[engine.flow.cond.k as u32, engine.flow.cond.n as u32, 0, engine.flow.cond.bits],
-                engine.flow.cond.n / 8 + 1, 1, 64,
+                &[
+                    z_half,
+                    &engine.flow.cond.weight,
+                    &engine.flow.cond.affine,
+                    &engine.flow.cond.bias,
+                    &engine.flow.time,
+                    &engine.flow.y,
+                    &engine.flow.eos.weight,
+                    &engine.flow.eos.bias,
+                    &engine.outputs[0].eos,
+                ],
+                &[
+                    engine.flow.cond.k as u32,
+                    engine.flow.cond.n as u32,
+                    0,
+                    engine.flow.cond.bits,
+                ],
+                engine.flow.cond.n / 8 + 1,
+                1,
+                64,
             );
         });
-        measure_x("flow ada (15360x768)", 1.0, &|p| engine.flow.ada.flow(p, &engine.flow.y, &engine.flow.mods, 0, false));
-        measure_x("flow block up+silu (x6)", 6.0, &|p| engine.flow.blocks[0].up.flow(p, &engine.flow.u, &engine.flow.mid, 0, true));
-        measure_x("flow block down (x6)", 6.0, &|p| engine.flow.blocks[0].down.flow(p, &engine.flow.mid, &engine.flow.delta, 0, false));
+        measure_x("flow ada (15360x768)", 1.0, &|p| {
+            engine
+                .flow
+                .ada
+                .flow(p, &engine.flow.y, &engine.flow.mods, 0, false)
+        });
+        measure_x("flow block up+silu (x6)", 6.0, &|p| {
+            engine.flow.blocks[0]
+                .up
+                .flow(p, &engine.flow.u, &engine.flow.mid, 0, true)
+        });
+        measure_x("flow block down (x6)", 6.0, &|p| {
+            engine.flow.blocks[0]
+                .down
+                .flow(p, &engine.flow.mid, &engine.flow.delta, 0, false)
+        });
         measure_x("flow norm (x7)", 7.0, &|p| {
-            p.run("flow_norm", &[&engine.flow.h, &engine.flow.mods, &engine.flow.blocks[0].w, &engine.flow.blocks[0].b, &engine.flow.u, &engine.flow.delta], &[1, 1], 1, 1, 192);
+            p.run(
+                "flow_norm",
+                &[
+                    &engine.flow.h,
+                    &engine.flow.mods,
+                    &engine.flow.blocks[0].w,
+                    &engine.flow.blocks[0].b,
+                    &engine.flow.u,
+                    &engine.flow.delta,
+                ],
+                &[1, 1],
+                1,
+                1,
+                192,
+            );
         });
         measure_x("flow output+finish (fused)", 1.0, &|p| {
-            p.run("flow_output_finish", &[&engine.flow.u, &engine.flow.output.weight, &engine.flow.output.bias, &noise, &prev, &engine.latents, &engine.flow.mean, &engine.flow.stddev], &[0], 8, 1, 128);
+            p.run(
+                "flow_output_finish",
+                &[
+                    &engine.flow.u,
+                    &engine.flow.output.weight,
+                    &engine.flow.output.bias,
+                    &noise,
+                    &prev,
+                    &engine.latents,
+                    &engine.flow.mean,
+                    &engine.flow.stddev,
+                ],
+                &[0],
+                8,
+                1,
+                128,
+            );
         });
 
         eprintln!("--- Prefill breakdown (rows={prefix}) ---");
@@ -684,26 +888,117 @@ fn metal_op_profile() {
             1u32,
             0.125f32.to_bits(),
         ];
-        measure_x("prefill qkv", n_layers, &|p| l.qkv.apply(p, &engine.transformer.norm, &engine.transformer.proj, prefix));
+        measure_x("prefill qkv", n_layers, &|p| {
+            l.qkv.apply(
+                p,
+                &engine.transformer.norm,
+                &engine.transformer.proj,
+                prefix,
+            )
+        });
         measure_x("prefill attend", n_layers - 1.0, &|p| {
-            p.run("attend_prefill", &[&engine.transformer.proj, &l.q, &l.keys, &l.values, &engine.transformer.attn], &pshape, engine.transformer.d / 64, prefix.div_ceil(4), 256);
+            p.run(
+                "attend_prefill",
+                &[
+                    &engine.transformer.proj,
+                    &l.q,
+                    &l.keys,
+                    &l.values,
+                    &engine.transformer.attn,
+                ],
+                &pshape,
+                engine.transformer.d / 64,
+                prefix.div_ceil(4),
+                256,
+            );
         });
-        measure_x("prefill output", n_layers - 1.0, &|p| l.output.apply(p, &engine.transformer.attn, &engine.transformer.delta, prefix));
+        measure_x("prefill output", n_layers - 1.0, &|p| {
+            l.output.apply(
+                p,
+                &engine.transformer.attn,
+                &engine.transformer.delta,
+                prefix,
+            )
+        });
         measure_x("prefill up+swiglu", n_layers - 1.0, &|p| {
-            l.up.apply_q8_swiglu_prefill(p, &engine.transformer.norm, &engine.transformer.act, prefix);
+            l.up.apply_q8_swiglu_prefill(
+                p,
+                &engine.transformer.norm,
+                &engine.transformer.act,
+                prefix,
+            );
         });
-        measure_x("prefill down", n_layers - 1.0, &|p| l.down.apply(p, &engine.transformer.act, &engine.transformer.delta, prefix));
+        measure_x("prefill down", n_layers - 1.0, &|p| {
+            l.down.apply(
+                p,
+                &engine.transformer.act,
+                &engine.transformer.delta,
+                prefix,
+            )
+        });
 
         eprintln!("--- Vocos 4-frame chunk breakdown (32 hops) ---");
         let v = &engine.vocos;
         let vb = &v.blocks[0];
-        measure_x("vocos pre_conv (4f)", 1.0, &|p| p.run("pre_conv", &[&engine.latents, &v.pre, &v.bias, &v.tmp], &[2, 6], 10, 4, 64));
-        measure_x("vocos up_proj (4x640->5120)", 1.0, &|p| v.up.apply(p, &v.norm, &v.expanded, 4));
-        measure_x("vocos voc_norm dw (x10)", 10.0, &|p| p.run("voc_norm", &[&v.h, &vb.norm[0], &vb.norm[1], &v.norm, &vb.kernel, &vb.bias], &[10, 48, 1, 5], 32, 1, 160));
-        measure_x("vocos block up+gelu (x10)", 10.0, &|p| { vb.up.apply_q8_gelu(p, &v.norm, &v.mid, 32); });
-        measure_x("vocos block down+res (x10)", 10.0, &|p| { vb.down.apply_q8_vocos_res(p, &v.mid, &vb.history, &v.h, &vb.gamma, 32, 10); });
-        measure_x("vocos head (32x640->962)", 1.0, &|p| v.head.apply(p, &v.norm, &v.spec, 32));
-        measure_x("vocos inverse_fft (32 hops)", 1.0, &|p| p.run("inverse_fft", &[&v.spec, &v.twiddle, &v.window, &v.windows], &[10], 32, 1, 128));
-        measure_x("vocos overlap (32 hops)", 1.0, &|p| p.run("overlap", &[&v.windows, &engine.outputs[0].pcm], &[10, 42], 4, 32, 64));
+        measure_x("vocos pre_conv (4f)", 1.0, &|p| {
+            p.run(
+                "pre_conv",
+                &[&engine.latents, &v.pre, &v.bias, &v.tmp],
+                &[2, 6],
+                10,
+                4,
+                64,
+            )
+        });
+        measure_x("vocos up_proj (4x640->5120)", 1.0, &|p| {
+            v.up.apply(p, &v.norm, &v.expanded, 4)
+        });
+        measure_x("vocos voc_norm dw (x10)", 10.0, &|p| {
+            p.run(
+                "voc_norm",
+                &[
+                    &v.h,
+                    &vb.norm[0],
+                    &vb.norm[1],
+                    &v.norm,
+                    &vb.kernel,
+                    &vb.bias,
+                ],
+                &[10, 48, 1, 5],
+                32,
+                1,
+                160,
+            )
+        });
+        measure_x("vocos block up+gelu (x10)", 10.0, &|p| {
+            vb.up.apply_q8_gelu(p, &v.norm, &v.mid, 32);
+        });
+        measure_x("vocos block down+res (x10)", 10.0, &|p| {
+            vb.down
+                .apply_q8_vocos_res(p, &v.mid, &vb.history, &v.h, &vb.gamma, 32, 10);
+        });
+        measure_x("vocos head (32x640->962)", 1.0, &|p| {
+            v.head.apply(p, &v.norm, &v.spec, 32)
+        });
+        measure_x("vocos inverse_fft (32 hops)", 1.0, &|p| {
+            p.run(
+                "inverse_fft",
+                &[&v.spec, &v.twiddle, &v.window, &v.windows],
+                &[10],
+                32,
+                1,
+                128,
+            )
+        });
+        measure_x("vocos overlap (32 hops)", 1.0, &|p| {
+            p.run(
+                "overlap",
+                &[&v.windows, &engine.outputs[0].pcm],
+                &[10, 42],
+                4,
+                32,
+                64,
+            )
+        });
     });
 }

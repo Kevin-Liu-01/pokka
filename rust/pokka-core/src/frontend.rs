@@ -3,10 +3,14 @@
 //! Compiles cleanly to native CPU and `wasm32-unknown-unknown` with zero Python/C deps.
 
 use flate2::read::GzDecoder;
+use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use unicode_normalization::UnicodeNormalization;
 
 // ============================================================================
@@ -288,66 +292,262 @@ impl BpeTokenizer {
 }
 
 // ============================================================================
-// Dictionaries + Pokka v5 Frontend
+// Compact flat-arena sorted dictionaries + Pokka v5 Frontend
 // ============================================================================
 
-#[derive(Clone)]
-pub enum EnLexEntry {
-    Ipa(String),
+/// Compact UTF-8 string-to-string map backed by one contiguous byte arena and a
+/// sorted offset table (`12 bytes/entry`, zero per-entry heap allocations).
+pub(crate) struct CompactStrMap {
+    arena: Box<[u8]>,
+    entries: Box<[(u32, u16, u32, u16)]>,
+}
+
+struct CompactStrMapBuilder {
+    arena: Vec<u8>,
+    entries: Vec<(u32, u16, u32, u16)>,
+}
+
+impl CompactStrMapBuilder {
+    fn new() -> Self {
+        Self {
+            arena: Vec::new(),
+            entries: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, key: &str, val: &str) -> Result<(), String> {
+        let ko = u32::try_from(self.arena.len()).map_err(|_| "Dictionary arena overflow")?;
+        let kl = u16::try_from(key.len()).map_err(|_| "Dictionary key too long")?;
+        self.arena.extend_from_slice(key.as_bytes());
+        let vo = u32::try_from(self.arena.len()).map_err(|_| "Dictionary arena overflow")?;
+        let vl = u16::try_from(val.len()).map_err(|_| "Dictionary value too long")?;
+        self.arena.extend_from_slice(val.as_bytes());
+        self.entries.push((ko, kl, vo, vl));
+        Ok(())
+    }
+
+    fn finish(mut self) -> CompactStrMap {
+        let arena = self.arena.into_boxed_slice();
+        self.entries
+            .sort_unstable_by(|&(ko1, kl1, _, _), &(ko2, kl2, _, _)| {
+                let k1 = &arena[ko1 as usize..ko1 as usize + kl1 as usize];
+                let k2 = &arena[ko2 as usize..ko2 as usize + kl2 as usize];
+                k1.cmp(k2)
+            });
+        CompactStrMap {
+            arena,
+            entries: self.entries.into_boxed_slice(),
+        }
+    }
+}
+
+impl CompactStrMap {
+    #[inline]
+    pub(crate) fn get(&self, key: &str) -> Option<&str> {
+        let target = key.as_bytes();
+        let idx = self
+            .entries
+            .binary_search_by(|&(ko, kl, _, _)| {
+                self.arena[ko as usize..ko as usize + kl as usize].cmp(target)
+            })
+            .ok()?;
+        let &(_, _, vo, vl) = &self.entries[idx];
+        std::str::from_utf8(&self.arena[vo as usize..vo as usize + vl as usize]).ok()
+    }
+
+    #[inline]
+    pub(crate) fn contains_key(&self, key: &str) -> bool {
+        let target = key.as_bytes();
+        self.entries
+            .binary_search_by(|&(ko, kl, _, _)| {
+                self.arena[ko as usize..ko as usize + kl as usize].cmp(target)
+            })
+            .is_ok()
+    }
+
+    pub(crate) fn max_key_chars(&self) -> usize {
+        self.entries
+            .iter()
+            .filter_map(|&(ko, kl, _, _)| {
+                std::str::from_utf8(&self.arena[ko as usize..ko as usize + kl as usize])
+                    .ok()
+                    .map(|s| s.chars().count())
+            })
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+impl<'de> Deserialize<'de> for CompactStrMap {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct MapVisitor;
+        impl<'de> Visitor<'de> for MapVisitor {
+            type Value = CompactStrMap;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a string-to-string JSON object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut builder = CompactStrMapBuilder::new();
+                while let Some((k, v)) = map.next_entry::<Cow<'de, str>, Cow<'de, str>>()? {
+                    builder.push(&k, &v).map_err(serde::de::Error::custom)?;
+                }
+                Ok(builder.finish())
+            }
+        }
+        deserializer.deserialize_map(MapVisitor)
+    }
+}
+
+/// Compact UTF-8 string-to-u16 map (`8 bytes/entry`, zero per-entry heap allocations).
+struct CompactU16Map {
+    arena: Box<[u8]>,
+    entries: Box<[(u32, u16, u16)]>,
+}
+
+impl CompactU16Map {
+    #[inline]
+    fn get(&self, key: &str) -> Option<usize> {
+        let target = key.as_bytes();
+        let idx = self
+            .entries
+            .binary_search_by(|&(ko, kl, _)| {
+                self.arena[ko as usize..ko as usize + kl as usize].cmp(target)
+            })
+            .ok()?;
+        Some(self.entries[idx].2 as usize)
+    }
+}
+
+impl<'de> Deserialize<'de> for CompactU16Map {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct MapVisitor;
+        impl<'de> Visitor<'de> for MapVisitor {
+            type Value = CompactU16Map;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a string-to-integer JSON object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut arena = Vec::new();
+                let mut entries = Vec::new();
+                while let Some((k, v)) = map.next_entry::<Cow<'de, str>, usize>()? {
+                    let ko = u32::try_from(arena.len())
+                        .map_err(|_| serde::de::Error::custom("RU dict arena overflow"))?;
+                    let kl = u16::try_from(k.len())
+                        .map_err(|_| serde::de::Error::custom("RU dict key too long"))?;
+                    let val = u16::try_from(v)
+                        .map_err(|_| serde::de::Error::custom("RU stress index overflow"))?;
+                    arena.extend_from_slice(k.as_bytes());
+                    entries.push((ko, kl, val));
+                }
+                let arena = arena.into_boxed_slice();
+                entries.sort_unstable_by(|&(ko1, kl1, _), &(ko2, kl2, _)| {
+                    arena[ko1 as usize..ko1 as usize + kl1 as usize]
+                        .cmp(&arena[ko2 as usize..ko2 as usize + kl2 as usize])
+                });
+                Ok(CompactU16Map {
+                    arena,
+                    entries: entries.into_boxed_slice(),
+                })
+            }
+        }
+        deserializer.deserialize_map(MapVisitor)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawEnLexEntry<'a> {
+    Ipa(#[serde(borrow)] Cow<'a, str>),
     Heteronym(HashMap<String, Option<String>>),
+    Other(serde::de::IgnoredAny),
+}
+
+enum EnEntry<'a> {
+    Ipa(&'a str),
+    Heteronym(&'a HashMap<String, Option<String>>),
 }
 
 pub struct EnDict {
-    pub words: HashMap<String, EnLexEntry>,
+    ipa: CompactStrMap,
+    heteronyms: HashMap<String, HashMap<String, Option<String>>>,
     pub multi: HashMap<String, String>,
 }
 
-impl EnDict {
-    pub fn from_gz_bytes(bytes: &[u8]) -> Result<Self, String> {
-        let json_str = maybe_gunzip(bytes)?;
-        let raw: HashMap<String, serde_json::Value> =
-            serde_json::from_str(&json_str).map_err(|e| format!("Invalid EN dict JSON: {e}"))?;
-        let mut words = HashMap::with_capacity(raw.len());
-        let mut multi = HashMap::new();
-        for (k, v) in raw {
-            match v {
-                serde_json::Value::String(s) => {
-                    if k.contains(' ') {
-                        multi.insert(k.to_lowercase(), s.clone());
+impl<'de> Deserialize<'de> for EnDict {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct EnVisitor;
+        impl<'de> Visitor<'de> for EnVisitor {
+            type Value = EnDict;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("an English lexicon JSON object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut ipa = CompactStrMapBuilder::new();
+                let mut heteronyms = HashMap::new();
+                let mut multi = HashMap::new();
+                while let Some((k, v)) = map.next_entry::<Cow<'de, str>, RawEnLexEntry<'de>>()? {
+                    match v {
+                        RawEnLexEntry::Ipa(s) => {
+                            if k.contains(' ') {
+                                multi.insert(k.to_lowercase(), s.as_ref().to_string());
+                            }
+                            ipa.push(&k, &s).map_err(serde::de::Error::custom)?;
+                        }
+                        RawEnLexEntry::Heteronym(hmap) => {
+                            heteronyms.insert(k.into_owned(), hmap);
+                        }
+                        RawEnLexEntry::Other(_) => {}
                     }
-                    words.insert(k, EnLexEntry::Ipa(s));
                 }
-                serde_json::Value::Object(obj) => {
-                    let mut map = HashMap::with_capacity(obj.len());
-                    for (tk, tv) in obj {
-                        let val = match tv {
-                            serde_json::Value::String(s) => Some(s),
-                            serde_json::Value::Null => None,
-                            _ => None,
-                        };
-                        map.insert(tk, val);
-                    }
-                    words.insert(k, EnLexEntry::Heteronym(map));
-                }
-                _ => {}
+                Ok(EnDict {
+                    ipa: ipa.finish(),
+                    heteronyms,
+                    multi,
+                })
             }
         }
-        Ok(Self { words, multi })
+        deserializer.deserialize_map(EnVisitor)
     }
 }
 
-fn maybe_gunzip(bytes: &[u8]) -> Result<String, String> {
+impl EnDict {
+    #[inline]
+    fn contains_key(&self, word: &str) -> bool {
+        self.ipa.contains_key(word) || self.heteronyms.contains_key(word)
+    }
+
+    #[inline]
+    fn get(&self, word: &str) -> Option<EnEntry<'_>> {
+        if let Some(s) = self.ipa.get(word) {
+            Some(EnEntry::Ipa(s))
+        } else {
+            self.heteronyms.get(word).map(EnEntry::Heteronym)
+        }
+    }
+
+    pub fn from_gz_bytes(bytes: &[u8]) -> Result<Self, String> {
+        deserialize_gz_bytes(bytes, "EN dict JSON")
+    }
+}
+
+fn gunzip_if_needed(bytes: &[u8]) -> Result<Cow<'_, [u8]>, String> {
     if bytes.len() >= 2 && bytes[0] == 0x1F && bytes[1] == 0x8B {
         let mut dec = GzDecoder::new(bytes);
-        let mut s = String::new();
-        dec.read_to_string(&mut s)
+        let mut out = Vec::with_capacity(bytes.len().saturating_mul(4));
+        dec.read_to_end(&mut out)
             .map_err(|e| format!("Gzip decode failed: {e}"))?;
-        Ok(s)
+        Ok(Cow::Owned(out))
     } else {
-        std::str::from_utf8(bytes)
-            .map(|s| s.to_string())
-            .map_err(|e| format!("Invalid UTF-8: {e}"))
+        Ok(Cow::Borrowed(bytes))
     }
+}
+
+fn deserialize_gz_bytes<T: for<'de> Deserialize<'de>>(
+    bytes: &[u8],
+    label: &str,
+) -> Result<T, String> {
+    let raw = gunzip_if_needed(bytes)?;
+    serde_json::from_slice(&raw).map_err(|e| format!("Invalid {label}: {e}"))
 }
 
 const EN_IPA_SYMBOLS: &str = "AIOQWYabdfhijklmnpstuvwzæðŋɑɒɔəɛɜɡɪɹɾʃʊʌʒʔʤʧˈˌːθᵊᵻ";
@@ -442,12 +642,13 @@ const FR_ELISIONS: &[(&str, &str)] = &[
 
 pub struct PokkaFrontend {
     pub tokenizer: BpeTokenizer,
-    pub en_us: Option<EnDict>,
-    pub en_gb: Option<EnDict>,
-    pub en_pos: Option<crate::pos_tagger::EnPosTagger>,
-    pub fr_ipa: Option<HashMap<String, String>>,
-    pub ru_stress: Option<HashMap<String, usize>>,
-    zh_phrases: Option<crate::readings::Phrases>,
+    assets_dir: Option<PathBuf>,
+    en_us: OnceLock<Option<EnDict>>,
+    en_gb: OnceLock<Option<EnDict>>,
+    en_pos: OnceLock<Option<crate::pos_tagger::EnPosTagger>>,
+    fr_ipa: OnceLock<Option<CompactStrMap>>,
+    ru_stress: OnceLock<Option<CompactU16Map>>,
+    zh_phrases: OnceLock<Option<crate::readings::Phrases>>,
     en_ipa_set: HashSet<char>,
     fr_skip_set: HashSet<&'static str>,
 }
@@ -457,12 +658,13 @@ impl PokkaFrontend {
         let tokenizer = BpeTokenizer::from_json_str(json_str)?;
         Ok(Self {
             tokenizer,
-            zh_phrases: None,
-            en_us: None,
-            en_gb: None,
-            en_pos: None,
-            fr_ipa: None,
-            ru_stress: None,
+            assets_dir: None,
+            zh_phrases: OnceLock::new(),
+            en_us: OnceLock::new(),
+            en_gb: OnceLock::new(),
+            en_pos: OnceLock::new(),
+            fr_ipa: OnceLock::new(),
+            ru_stress: OnceLock::new(),
             en_ipa_set: EN_IPA_SYMBOLS.chars().collect(),
             fr_skip_set: FR_SKIP.iter().copied().collect(),
         })
@@ -477,72 +679,122 @@ impl PokkaFrontend {
 
         let assets = dir.join("assets");
         if assets.is_dir() {
-            if let Ok(b) = std::fs::read(assets.join("en_us.json.gz")) {
-                fe.load_en_us_bytes(&b)?;
-            }
-            if let Ok(b) = std::fs::read(assets.join("en_gb.json.gz")) {
-                fe.load_en_gb_bytes(&b)?;
-            }
-            if let Ok(b) = std::fs::read(assets.join("en_pos.bin.gz")) {
-                fe.load_en_pos_bytes(&b)?;
-            }
-            if let Ok(b) = std::fs::read(assets.join("fr_ipa.json.gz")) {
-                fe.load_fr_bytes(&b)?;
-            }
-            if let Ok(b) = std::fs::read(assets.join("zh_phrases.json.gz")) {
-                fe.load_zh_bytes(&b)?;
-            }
-            if let Ok(b) = std::fs::read(assets.join("ru_stress.json.gz")) {
-                fe.load_ru_bytes(&b)?;
-            }
+            fe.assets_dir = Some(assets);
         }
         Ok(fe)
     }
 
+    fn load_asset<T>(&self, filename: &str, parse: fn(&[u8]) -> Result<T, String>) -> Option<T> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let bytes = std::fs::read(self.assets_dir.as_ref()?.join(filename)).ok()?;
+            parse(&bytes).ok()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (filename, parse);
+            None
+        }
+    }
+
+    fn en_us(&self) -> Option<&EnDict> {
+        self.en_us
+            .get_or_init(|| self.load_asset("en_us.json.gz", EnDict::from_gz_bytes))
+            .as_ref()
+    }
+
+    fn en_gb(&self) -> Option<&EnDict> {
+        self.en_gb
+            .get_or_init(|| self.load_asset("en_gb.json.gz", EnDict::from_gz_bytes))
+            .as_ref()
+    }
+
+    fn en_dict(&self, variety: Option<&str>) -> Option<&EnDict> {
+        if matches!(variety, Some("en-GB") | Some("en-AU")) {
+            self.en_gb().or_else(|| self.en_us())
+        } else {
+            self.en_us()
+        }
+    }
+
+    fn en_pos(&self) -> Option<&crate::pos_tagger::EnPosTagger> {
+        self.en_pos
+            .get_or_init(|| {
+                self.load_asset("en_pos.bin.gz", crate::pos_tagger::EnPosTagger::from_bytes)
+            })
+            .as_ref()
+    }
+
+    fn fr_ipa(&self) -> Option<&CompactStrMap> {
+        self.fr_ipa
+            .get_or_init(|| self.load_asset("fr_ipa.json.gz", Self::parse_fr_bytes))
+            .as_ref()
+    }
+
+    fn ru_stress(&self) -> Option<&CompactU16Map> {
+        self.ru_stress
+            .get_or_init(|| self.load_asset("ru_stress.json.gz", Self::parse_ru_bytes))
+            .as_ref()
+    }
+
+    fn zh_phrases(&self) -> Option<&crate::readings::Phrases> {
+        self.zh_phrases
+            .get_or_init(|| self.load_asset("zh_phrases.json.gz", Self::parse_zh_bytes))
+            .as_ref()
+    }
+
+    fn parse_fr_bytes(bytes: &[u8]) -> Result<CompactStrMap, String> {
+        deserialize_gz_bytes(bytes, "FR dict")
+    }
+
+    fn parse_ru_bytes(bytes: &[u8]) -> Result<CompactU16Map, String> {
+        deserialize_gz_bytes(bytes, "RU dict")
+    }
+
+    fn parse_zh_bytes(bytes: &[u8]) -> Result<crate::readings::Phrases, String> {
+        let raw = gunzip_if_needed(bytes)?;
+        crate::readings::Phrases::from_json_slice(&raw)
+    }
+
     pub fn load_en_us_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
-        self.en_us = Some(EnDict::from_gz_bytes(bytes)?);
+        self.en_us = OnceLock::from(Some(EnDict::from_gz_bytes(bytes)?));
         Ok(())
     }
 
     pub fn load_en_gb_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
-        self.en_gb = Some(EnDict::from_gz_bytes(bytes)?);
+        self.en_gb = OnceLock::from(Some(EnDict::from_gz_bytes(bytes)?));
         Ok(())
     }
 
     pub fn load_en_pos_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
-        self.en_pos = Some(crate::pos_tagger::EnPosTagger::from_bytes(bytes)?);
+        self.en_pos = OnceLock::from(Some(crate::pos_tagger::EnPosTagger::from_bytes(bytes)?));
         Ok(())
     }
 
     pub fn load_fr_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let s = maybe_gunzip(bytes)?;
-        let map: HashMap<String, String> =
-            serde_json::from_str(&s).map_err(|e| format!("Invalid FR dict: {e}"))?;
-        self.fr_ipa = Some(map);
+        self.fr_ipa = OnceLock::from(Some(Self::parse_fr_bytes(bytes)?));
         Ok(())
     }
 
     pub fn load_zh_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
-        self.zh_phrases = Some(crate::readings::Phrases::new(&maybe_gunzip(bytes)?)?);
+        self.zh_phrases = OnceLock::from(Some(Self::parse_zh_bytes(bytes)?));
         Ok(())
     }
 
     pub fn load_ru_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let s = maybe_gunzip(bytes)?;
-        let map: HashMap<String, usize> =
-            serde_json::from_str(&s).map_err(|e| format!("Invalid RU dict: {e}"))?;
-        self.ru_stress = Some(map);
+        self.ru_stress = OnceLock::from(Some(Self::parse_ru_bytes(bytes)?));
         Ok(())
     }
 
     fn has_resolvable_en_heteronym(&self, word: &str, lex: &EnDict) -> bool {
-        let val = lex.words.get(word);
         let low = word.to_lowercase();
-        let entry = val.or_else(|| if low != word { lex.words.get(&low) } else { None });
+        let entry = lex
+            .get(word)
+            .or_else(|| (low != word).then(|| lex.get(&low)).flatten());
         if let Some(e) = entry {
             return match e {
-                EnLexEntry::Heteronym(map) => crate::pos_tagger::is_resolvable_heteronym(map),
-                EnLexEntry::Ipa(_) => false,
+                EnEntry::Heteronym(map) => crate::pos_tagger::is_resolvable_heteronym(map),
+                EnEntry::Ipa(_) => false,
             };
         }
         if low.ends_with("'s") && word.len() > 2 {
@@ -571,13 +823,13 @@ impl PokkaFrontend {
         pos_tag: Option<&str>,
         next_word: Option<&str>,
     ) -> Option<String> {
-        let val = lex.words.get(word);
         let low = word.to_lowercase();
-        let entry = val.or_else(|| if low != word { lex.words.get(&low) } else { None });
-
+        let entry = lex
+            .get(word)
+            .or_else(|| (low != word).then(|| lex.get(&low)).flatten());
         match entry {
-            Some(EnLexEntry::Ipa(s)) => return Some(s.clone()),
-            Some(EnLexEntry::Heteronym(map)) => {
+            Some(EnEntry::Ipa(s)) => return Some(s.to_string()),
+            Some(EnEntry::Heteronym(map)) => {
                 let tag = pos_tag?;
                 return crate::pos_tagger::resolve_en_heteronym(word, map, tag, next_word)
                     .map(|s| s.to_string());
@@ -639,27 +891,21 @@ impl PokkaFrontend {
     }
 
     fn encode_en(&self, norm: &str, variety: Option<&str>) -> Vec<u32> {
-        let use_gb = matches!(variety, Some("en-GB") | Some("en-AU"));
-        let lex_opt = if use_gb {
-            self.en_gb.as_ref().or(self.en_us.as_ref())
-        } else {
-            self.en_us.as_ref()
-        };
-        let Some(lex) = lex_opt else {
+        let Some(lex) = self.en_dict(variety) else {
             return self.tokenizer.encode_literal(norm);
         };
 
         let items = tokenize_latin_items(norm, false);
         let n = items.len();
 
-        // Lazy POS tagging: ONLY run when `en_pos` is loaded AND at least one token
+        // Lazy POS tagging: ONLY load and run `en_pos` when at least one token
         // in the sentence has a POS-resolvable heteronym entry (0.00 ms otherwise).
-        let (pos_tags, item_to_pos) = if let Some(tagger) = self.en_pos.as_ref() {
-            let needs_pos = items.iter().any(|&tok| {
-                tok.chars().next().is_some_and(char::is_alphabetic)
-                    && self.has_resolvable_en_heteronym(tok, lex)
-            });
-            if needs_pos {
+        let needs_pos = items.iter().any(|&tok| {
+            tok.chars().next().is_some_and(char::is_alphabetic)
+                && self.has_resolvable_en_heteronym(tok, lex)
+        });
+        let (pos_tags, item_to_pos) = if needs_pos {
+            if let Some(tagger) = self.en_pos() {
                 let mut pos_tokens: Vec<&str> = Vec::with_capacity(n);
                 let mut map = vec![None; n];
                 for (idx, &tok) in items.iter().enumerate() {
@@ -751,7 +997,7 @@ impl PokkaFrontend {
         out_ids
     }
 
-    fn lookup_fr_word(&self, word: &str, lex: &HashMap<String, String>) -> Option<Vec<String>> {
+    fn lookup_fr_word(&self, word: &str, lex: &CompactStrMap) -> Option<Vec<String>> {
         if word.chars().count() == 1 {
             return lex.get(word).map(|ipa| split_fr_ipa(ipa));
         }
@@ -810,7 +1056,7 @@ impl PokkaFrontend {
     }
 
     fn encode_fr(&self, norm: &str) -> Vec<u32> {
-        let Some(lex) = self.fr_ipa.as_ref() else {
+        let Some(lex) = self.fr_ipa() else {
             return self.tokenizer.encode_literal(norm);
         };
         let items = tokenize_latin_items(norm, true);
@@ -842,7 +1088,7 @@ impl PokkaFrontend {
     }
 
     fn encode_ru(&self, norm: &str) -> Vec<u32> {
-        let Some(stress) = self.ru_stress.as_ref() else {
+        let Some(stress) = self.ru_stress() else {
             return self.tokenizer.encode_literal(norm);
         };
         static RU_PIECE_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
@@ -864,7 +1110,7 @@ impl PokkaFrontend {
                     && !word.to_lowercase().contains('ё')
                 {
                     let low = word.to_lowercase();
-                    if let Some(&idx) = stress.get(&low) {
+                    if let Some(idx) = stress.get(&low) {
                         let wchars: Vec<char> = word.chars().collect();
                         if idx < wchars.len() {
                             let stressed_vowel = format!("{}\u{0301}", wchars[idx]);
@@ -936,16 +1182,10 @@ impl PokkaFrontend {
         } else {
             language
         };
-        let use_gb = matches!(variety, Some("en-GB") | Some("en-AU"));
-        let en_lex = if use_gb {
-            self.en_gb.as_ref().or(self.en_us.as_ref())
-        } else {
-            self.en_us.as_ref()
-        };
         crate::normalizer::normalize_text(
             text,
             lang,
-            |w| en_lex.map_or(false, |d| d.words.contains_key(w)),
+            |w| self.en_dict(variety).is_some_and(|d| d.contains_key(w)),
             variety,
             false,
         )
@@ -994,7 +1234,7 @@ impl PokkaFrontend {
             "fr" => self.encode_fr(&norm),
             "ru" => self.encode_ru(&norm),
             "ko" => self.encode_ko(&norm),
-            "zh" => crate::readings::encode(&self.tokenizer, lang, &norm, self.zh_phrases.as_ref()),
+            "zh" => crate::readings::encode(&self.tokenizer, lang, &norm, self.zh_phrases()),
             "yue" => crate::readings::encode(&self.tokenizer, lang, &norm, None),
             _ => self.tokenizer.encode_literal(&norm),
         };

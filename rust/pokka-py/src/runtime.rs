@@ -1,53 +1,97 @@
+use pokka_core::config::VoicesRegistry;
 use pokka_core::{GenParams, GenStats, PokkaModel};
-use std::sync::Arc;
+use std::collections::HashMap;
 #[cfg(feature = "wgpu-gpu")]
 use std::sync::Mutex;
 
 pub struct Runtime {
-    pub model: Arc<PokkaModel>,
+    voices_registry: Option<VoicesRegistry>,
+    preset_voices: HashMap<String, (usize, Vec<f32>)>,
     backend: Backend,
 }
 enum Backend {
-    Cpu,
+    Cpu(Box<PokkaModel>),
     #[cfg(all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"))]
-    Metal(Mutex<Box<pokka_core::MetalEngine<Arc<PokkaModel>>>>),
+    Metal(Mutex<Box<pokka_core::MetalEngine>>),
     #[cfg(feature = "wgpu-gpu")]
-    Wgpu(Mutex<Box<pokka_core::WgpuEngine>>),
+    Wgpu {
+        model: Box<PokkaModel>,
+        engine: Mutex<Box<pokka_core::WgpuEngine>>,
+    },
 }
 
 impl Runtime {
     pub fn new(dir: &str, q8: bool, name: &str) -> Result<Self, String> {
-        let model = Arc::new(PokkaModel::from_dir(dir, q8)?);
-        let make = |requested| match requested {
-            "cpu" => Ok(Backend::Cpu),
+        let mut model = Box::new(PokkaModel::from_dir(dir, q8)?);
+        let voices_registry = model.voices_registry.take();
+        let preset_voices = std::mem::take(&mut model.preset_voices);
+
+        let backend = match name {
+            "cpu" => Backend::Cpu(model),
             #[cfg(all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"))]
-            "metal" => pokka_core::MetalEngine::new(model.clone(), 1024)
-                .map(|e| Backend::Metal(Mutex::new(Box::new(e)))),
+            "metal" => pokka_core::MetalEngine::from_owned(model, 1024)
+                .map(|e| Backend::Metal(Mutex::new(Box::new(e))))
+                .map_err(|(_, e)| e)?,
             #[cfg(feature = "wgpu-gpu")]
-            "wgpu" => (if name == "auto" {
-                pokka_core::WgpuEngine::hardware(&model, 1024)
-            } else {
-                pokka_core::WgpuEngine::new_blocking(&model, 1024)
-            })
-            .map(|e| Backend::Wgpu(Mutex::new(Box::new(e)))),
-            _ => Err(format!("backend {requested} unavailable in this build")),
+            "wgpu" => {
+                let engine = pokka_core::WgpuEngine::new_blocking(&model, 1024)?;
+                Backend::Wgpu {
+                    model,
+                    engine: Mutex::new(Box::new(engine)),
+                }
+            }
+            "auto" => Self::select_auto(model),
+            _ => return Err(format!("backend {name} unavailable in this build")),
         };
-        let backend = if name == "auto" {
-            make("metal")
-                .or_else(|_| make("wgpu"))
-                .unwrap_or(Backend::Cpu)
-        } else {
-            make(name)?
-        };
-        Ok(Self { model, backend })
+        Ok(Self {
+            voices_registry,
+            preset_voices,
+            backend,
+        })
     }
+
+    fn select_auto(model: Box<PokkaModel>) -> Backend {
+        #[cfg(all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"))]
+        let model = match pokka_core::MetalEngine::from_owned(model, 1024) {
+            Ok(e) => return Backend::Metal(Mutex::new(Box::new(e))),
+            Err((model, _)) => model,
+        };
+        #[cfg(feature = "wgpu-gpu")]
+        if let Ok(e) = pokka_core::WgpuEngine::hardware(&model, 1024) {
+            return Backend::Wgpu {
+                model,
+                engine: Mutex::new(Box::new(e)),
+            };
+        }
+        Backend::Cpu(model)
+    }
+
+    pub fn resolve_voice<'a>(
+        &'a self,
+        voice_or_lang: &str,
+        variety: Option<&str>,
+    ) -> Result<(usize, &'a [f32]), String> {
+        pokka_core::model::resolve_voice(
+            self.voices_registry.as_ref(),
+            &self.preset_voices,
+            voice_or_lang,
+            variety,
+        )
+    }
+
+    pub fn list_voices(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.preset_voices.keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
     pub fn name(&self) -> &'static str {
         match self.backend {
-            Backend::Cpu => "cpu",
+            Backend::Cpu(_) => "cpu",
             #[cfg(all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"))]
             Backend::Metal(_) => "metal",
             #[cfg(feature = "wgpu-gpu")]
-            Backend::Wgpu(_) => "wgpu",
+            Backend::Wgpu { .. } => "wgpu",
         }
     }
     pub fn stream(
@@ -59,19 +103,17 @@ impl Runtime {
     ) -> Result<GenStats, String> {
         let frames = voice.len() / 32;
         match &self.backend {
-            Backend::Cpu => Ok(self
-                .model
-                .stream_until(ids, voice, frames, params, None, emit)),
+            Backend::Cpu(model) => Ok(model.stream_until(ids, voice, frames, params, None, emit)),
             #[cfg(all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"))]
             Backend::Metal(gpu) => gpu
                 .try_lock()
                 .map_err(|_| "Metal stream already active")?
                 .stream_until(ids, voice, frames, params, None, emit),
             #[cfg(feature = "wgpu-gpu")]
-            Backend::Wgpu(gpu) => gpu
+            Backend::Wgpu { model, engine } => engine
                 .try_lock()
                 .map_err(|_| "WebGPU stream already active")?
-                .stream_until(&self.model, ids, voice, frames, params, None, emit),
+                .stream_until(model, ids, voice, frames, params, None, emit),
         }
     }
     pub fn synthesize(

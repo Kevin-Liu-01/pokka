@@ -46,24 +46,21 @@ pub(super) struct Transformer {
     pub(super) act: Buffer,
 }
 impl Transformer {
-    pub fn new(g: &Kernels, m: &PokkaModel, cap: usize) -> Result<Self, String> {
+    fn validate_layers(m: &PokkaModel) -> Result<(), String> {
         let arch = &m.config.arch;
         let d = arch.d_model;
         let kv = arch.num_kv_heads * 64;
         let ff = arch.dim_feedforward;
-        let mut layers = Vec::new();
-        let matrix = |lin| Linear::new(g, lin, false);
-        let norm = |v: &Option<Vec<f32>>, size| {
-            v.as_ref()
-                .filter(|a| a.len() == size)
-                .map(|x| g.data(x))
-                .ok_or("unsupported normalization layout")
-        };
         for l in &m.transformer.layers {
             let a = &l.self_attn;
             if !a.gated_attn
                 || l.norm1.len() != d
                 || l.norm2.len() != d
+                || l.norm1_post.as_ref().map_or(true, |v| v.len() != d)
+                || l.norm2_post.as_ref().map_or(true, |v| v.len() != d)
+                || a.q_norm.as_ref().map_or(true, |v| v.len() != 64)
+                || a.k_norm.as_ref().map_or(true, |v| v.len() != 64)
+                || a.v_res_lam.as_ref().is_some_and(|v| v.len() != kv / 64)
                 || a.in_proj.in_dim != d
                 || a.in_proj.out_dim != 2 * (d + kv)
                 || (a.out_proj.in_dim, a.out_proj.out_dim) != (d, d)
@@ -72,26 +69,82 @@ impl Transformer {
             {
                 return Err("unsupported transformer layout".into());
             }
-            layers.push(Layer {
-                norm: g.data(&l.norm1),
-                post: norm(&l.norm1_post, d)?,
-                ff_norm: g.data(&l.norm2),
-                ff_post: norm(&l.norm2_post, d)?,
-                q: norm(&a.q_norm, 64)?,
-                k: norm(&a.k_norm, 64)?,
-                lambda: match &a.v_res_lam {
-                    Some(v) if v.len() == kv / 64 => g.data(v),
-                    None => g.data(&vec![0f32; kv / 64]),
-                    _ => return Err("invalid value residual".into()),
-                },
-                keys: g.scratch(cap * kv * 2),
-                values: g.scratch(cap * kv * 2),
-                qkv: matrix(&a.in_proj)?,
-                output: matrix(&a.out_proj)?,
-                up: matrix(&l.linear1)?,
-                down: matrix(&l.linear2)?,
-            });
         }
+        Ok(())
+    }
+
+    fn upload_layer(
+        g: &Kernels,
+        l: &crate::transformer::V4TransformerLayer,
+        d: usize,
+        kv: usize,
+        cap: usize,
+    ) -> Result<Layer, String> {
+        let a = &l.self_attn;
+        let matrix = |lin| Linear::new(g, lin, false);
+        let norm = |v: &Option<Vec<f32>>, size| {
+            v.as_ref()
+                .filter(|x| x.len() == size)
+                .map(|x| g.data(x))
+                .ok_or("unsupported normalization layout")
+        };
+        Ok(Layer {
+            norm: g.data(&l.norm1),
+            post: norm(&l.norm1_post, d)?,
+            ff_norm: g.data(&l.norm2),
+            ff_post: norm(&l.norm2_post, d)?,
+            q: norm(&a.q_norm, 64)?,
+            k: norm(&a.k_norm, 64)?,
+            lambda: match &a.v_res_lam {
+                Some(v) if v.len() == kv / 64 => g.data(v),
+                None => g.data(&vec![0f32; kv / 64]),
+                _ => return Err("invalid value residual".into()),
+            },
+            keys: g.scratch(cap * kv * 2),
+            values: g.scratch(cap * kv * 2),
+            qkv: matrix(&a.in_proj)?,
+            output: matrix(&a.out_proj)?,
+            up: matrix(&l.linear1)?,
+            down: matrix(&l.linear2)?,
+        })
+    }
+
+    pub fn new(g: &Kernels, m: &PokkaModel, cap: usize) -> Result<Self, String> {
+        Self::validate_layers(m)?;
+        let arch = &m.config.arch;
+        let d = arch.d_model;
+        let kv = arch.num_kv_heads * 64;
+        let mut layers = Vec::with_capacity(m.transformer.layers.len());
+        for l in &m.transformer.layers {
+            layers.push(Self::upload_layer(g, l, d, kv, cap)?);
+        }
+        Self::finish(g, m, layers, cap)
+    }
+
+    /// Upload transformer weights while draining and freeing CPU layers and the
+    /// embedding table immediately after each GPU buffer is populated.
+    pub fn from_owned(g: &Kernels, m: &mut PokkaModel, cap: usize) -> Result<Self, String> {
+        Self::validate_layers(m)?;
+        let arch = &m.config.arch;
+        let d = arch.d_model;
+        let kv = arch.num_kv_heads * 64;
+        let raw_layers = std::mem::take(&mut m.transformer.layers);
+        let mut layers = Vec::with_capacity(raw_layers.len());
+        for l in raw_layers {
+            layers.push(Self::upload_layer(g, &l, d, kv, cap)?);
+            // `l` drops here, returning each layer's CPU buffers before uploading the next.
+        }
+        let out = Self::finish(g, m, layers, cap)?;
+        m.embed_weight = Vec::new();
+        Ok(out)
+    }
+
+    fn finish(g: &Kernels, m: &PokkaModel, layers: Vec<Layer>, cap: usize) -> Result<Self, String> {
+        let arch = &m.config.arch;
+        let d = arch.d_model;
+        let kv = arch.num_kv_heads * 64;
+        let ff = arch.dim_feedforward;
+        let matrix = |lin| Linear::new(g, lin, false);
         let buf = |width| g.scratch(cap * width * 2);
         Ok(Self {
             layers,
@@ -105,7 +158,7 @@ impl Transformer {
             output_norm: g.data(&m.out_norm),
             z: m.z_proj.as_ref().map(matrix).transpose()?,
             bos_before_voice: g.half(&m.bos_before_voice),
-            embed_table: g.half(&m.embed_weight),
+            embed_table: g.data(&m.embed_weight),
             embed_rows: m.embed_rows,
             voice_staging: g.shared_bytes(cap * 32 * 2),
             id_staging: g.shared_bytes(cap * 4),
@@ -148,16 +201,14 @@ impl Transformer {
         if !ids.is_empty() {
             // SAFETY: single-stream engine; previous stream has completed before prefill.
             let dst = unsafe {
-                std::slice::from_raw_parts_mut(
-                    self.id_staging.contents().cast::<u32>(),
-                    ids.len(),
-                )
+                std::slice::from_raw_parts_mut(self.id_staging.contents().cast::<u32>(), ids.len())
             };
             dst.copy_from_slice(ids);
         }
         g.encode(cmd, |p| {
             if count > 0 {
-                self.speaker.apply(p, &self.voice_staging, &self.norm, count);
+                self.speaker
+                    .apply(p, &self.voice_staging, &self.norm, count);
             }
             p.dispatch(
                 &p.kernels.p().embed_gather,

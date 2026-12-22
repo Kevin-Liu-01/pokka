@@ -21,15 +21,15 @@ impl Lexicon {
 }
 
 pub struct Phrases {
-    words: HashMap<String, String>,
+    words: crate::frontend::CompactStrMap,
     longest: usize,
 }
 
 impl Phrases {
-    pub fn new(json: &str) -> Result<Self, String> {
-        let words: HashMap<String, String> =
-            serde_json::from_str(json).map_err(|e| format!("Invalid Mandarin phrases: {e}"))?;
-        let longest = words.keys().map(|w| w.chars().count()).max().unwrap_or(0);
+    pub fn from_json_slice(bytes: &[u8]) -> Result<Self, String> {
+        let words: crate::frontend::CompactStrMap =
+            serde_json::from_slice(bytes).map_err(|e| format!("Invalid Mandarin phrases: {e}"))?;
+        let longest = words.max_key_chars();
         Ok(Self { words, longest })
     }
 }
