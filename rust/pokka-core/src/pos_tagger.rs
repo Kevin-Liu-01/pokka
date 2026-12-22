@@ -77,7 +77,7 @@ fn first_char_str(s: &str) -> &str {
 pub fn is_resolvable_heteronym(entry: &HashMap<String, Option<String>>) -> bool {
     !entry
         .keys()
-        .any(|k| NON_POS_KEYS.iter().any(|&np| np == k.as_str()))
+        .any(|k| NON_POS_KEYS.contains(&k.as_str()))
 }
 
 /// Resolve a Misaki heteronym dict using a Penn Treebank POS tag.
@@ -376,9 +376,9 @@ impl EnPosTagger {
 
                 let mut best_ci = 0usize;
                 let mut best_s = scores[0];
-                for ci in 1..n_cls {
-                    if scores[ci] > best_s {
-                        best_s = scores[ci];
+                for (ci, &s) in scores.iter().enumerate().skip(1) {
+                    if s > best_s {
+                        best_s = s;
                         best_ci = ci;
                     }
                 }

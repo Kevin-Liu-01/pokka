@@ -1,3 +1,4 @@
+use crate::gpu_common;
 use crate::ops::{LinearWeights, QLinear};
 use half::f16;
 use metal::*;
@@ -130,6 +131,8 @@ impl Kernels {
             inverse_fft: get("inverse_fft")?,
             overlap: get("overlap")?,
         });
+        #[cfg(not(test))]
+        k.pipelines.clear();
         Ok(k)
     }
 
@@ -280,36 +283,8 @@ impl Linear {
     pub fn new_q8_16(g: &Kernels, l: &QLinear) -> Result<Self, String> {
         match &l.weights {
             LinearWeights::F32 { weight } if l.in_dim.is_multiple_of(64) => {
-                let k = l.in_dim;
-                let n = l.out_dim;
-                let gs = 16;
-                let ng = k / gs;
-                let mut packed = vec![0u8; n * k];
-                let mut pairs = Vec::with_capacity(n * ng * 2);
-                for r in 0..n {
-                    let row = &weight[r * k..(r + 1) * k];
-                    for grp_i in 0..ng {
-                        let grp = &row[grp_i * gs..(grp_i + 1) * gs];
-                        let mut vmin = f32::INFINITY;
-                        let mut vmax = f32::NEG_INFINITY;
-                        for &v in grp {
-                            vmin = vmin.min(v);
-                            vmax = vmax.max(v);
-                        }
-                        let scale = if vmax - vmin > 1e-12 {
-                            (vmax - vmin) / 255.0
-                        } else {
-                            1.0
-                        };
-                        let inv = 1.0 / scale;
-                        pairs.push(scale);
-                        pairs.push(vmin);
-                        let dst = &mut packed[r * k + grp_i * gs..r * k + (grp_i + 1) * gs];
-                        for j in 0..gs {
-                            dst[j] = ((grp[j] - vmin) * inv).round().clamp(0.0, 255.0) as u8;
-                        }
-                    }
-                }
+                let (k, n) = (l.in_dim, l.out_dim);
+                let (packed, affine_f16) = gpu_common::quantize_f32_to_q8_16(weight, k, n);
                 let has_bias = l.bias.is_some();
                 let bias = l
                     .bias
@@ -317,7 +292,7 @@ impl Linear {
                     .map_or_else(|| g.data(&[0f32; 4]), |b| g.data(b));
                 Ok(Self {
                     weight: g.data(&packed),
-                    affine: g.half(&pairs),
+                    affine: g.data(&affine_f16),
                     bias,
                     k,
                     n,
@@ -376,12 +351,8 @@ impl Linear {
                 {
                     return Err("expected affine groups of 64".into());
                 }
-                let pairs = scales
-                    .iter()
-                    .zip(qbiases)
-                    .flat_map(|(&a, &b)| [a, b])
-                    .collect::<Vec<_>>();
-                (g.data(packed), g.half(&pairs), bits as u32)
+                let pairs = gpu_common::pack_affine_f16_pairs(scales, qbiases);
+                (g.data(packed), g.data(&pairs), bits as u32)
             }
         };
         let has_bias = l.bias.is_some();
@@ -480,6 +451,7 @@ impl Linear {
     }
 
     /// Fused Vocos Q8 pwconv2 + ring residual add (`y[ring] = res_x[ring] + gamma * proj`).
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_q8_vocos_res(
         &self,
         p: &Pass,

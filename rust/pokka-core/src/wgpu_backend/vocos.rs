@@ -127,7 +127,7 @@ impl GpuVocos {
         if cfg.n_fft != 960
             || cfg.hop_length != 240
             || cfg.istft_lookahead_hops > 3
-            || d % 16 != 0
+            || !d.is_multiple_of(16)
             || v.blocks.iter().any(|b| b.intermediate_dim % 16 != 0)
         {
             return None;

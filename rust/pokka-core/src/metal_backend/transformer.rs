@@ -1,6 +1,5 @@
 use super::kernels::{Kernels, Linear, Pass};
-use crate::PokkaModel;
-use half::f16;
+use crate::{gpu_common, PokkaModel};
 use metal::Buffer;
 
 pub(super) struct Layer {
@@ -46,33 +45,6 @@ pub(super) struct Transformer {
     pub(super) act: Buffer,
 }
 impl Transformer {
-    fn validate_layers(m: &PokkaModel) -> Result<(), String> {
-        let arch = &m.config.arch;
-        let d = arch.d_model;
-        let kv = arch.num_kv_heads * 64;
-        let ff = arch.dim_feedforward;
-        for l in &m.transformer.layers {
-            let a = &l.self_attn;
-            if !a.gated_attn
-                || l.norm1.len() != d
-                || l.norm2.len() != d
-                || l.norm1_post.as_ref().map_or(true, |v| v.len() != d)
-                || l.norm2_post.as_ref().map_or(true, |v| v.len() != d)
-                || a.q_norm.as_ref().map_or(true, |v| v.len() != 64)
-                || a.k_norm.as_ref().map_or(true, |v| v.len() != 64)
-                || a.v_res_lam.as_ref().is_some_and(|v| v.len() != kv / 64)
-                || a.in_proj.in_dim != d
-                || a.in_proj.out_dim != 2 * (d + kv)
-                || (a.out_proj.in_dim, a.out_proj.out_dim) != (d, d)
-                || (l.linear1.in_dim, l.linear1.out_dim) != (d, 2 * ff)
-                || (l.linear2.in_dim, l.linear2.out_dim) != (ff, d)
-            {
-                return Err("unsupported transformer layout".into());
-            }
-        }
-        Ok(())
-    }
-
     fn upload_layer(
         g: &Kernels,
         l: &crate::transformer::V4TransformerLayer,
@@ -110,7 +82,7 @@ impl Transformer {
     }
 
     pub fn new(g: &Kernels, m: &PokkaModel, cap: usize) -> Result<Self, String> {
-        Self::validate_layers(m)?;
+        gpu_common::validate_transformer_layers(m, "Metal")?;
         let arch = &m.config.arch;
         let d = arch.d_model;
         let kv = arch.num_kv_heads * 64;
@@ -124,7 +96,7 @@ impl Transformer {
     /// Upload transformer weights while draining and freeing CPU layers and the
     /// embedding table immediately after each GPU buffer is populated.
     pub fn from_owned(g: &Kernels, m: &mut PokkaModel, cap: usize) -> Result<Self, String> {
-        Self::validate_layers(m)?;
+        gpu_common::validate_transformer_layers(m, "Metal")?;
         let arch = &m.config.arch;
         let d = arch.d_model;
         let kv = arch.num_kv_heads * 64;
@@ -193,9 +165,7 @@ impl Transformer {
                     padded_elems,
                 )
             };
-            for (o, &v) in dst[..voice.len()].iter_mut().zip(voice) {
-                *o = f16::from_f32(v).to_bits();
-            }
+            gpu_common::f32_to_f16_bits(voice, &mut dst[..voice.len()]);
             dst[voice.len()..padded_elems].fill(0);
         }
         if !ids.is_empty() {

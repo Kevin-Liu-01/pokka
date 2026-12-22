@@ -789,8 +789,8 @@ fn expand_en_calendar_abbrevs(input: &str, t: &EnTables) -> String {
         &t.re_day_range,
         input,
         |src, start, end| {
-            !prev_char(src, start).map_or(false, is_ascii_alnum_or_slash)
-                && !next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric())
+            !prev_char(src, start).is_some_and(is_ascii_alnum_or_slash)
+                && !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric())
         },
         |c| {
             let has_dot = !c[3].is_empty();
@@ -803,8 +803,8 @@ fn expand_en_calendar_abbrevs(input: &str, t: &EnTables) -> String {
         &t.re_month_range,
         &s,
         |src, start, end| {
-            !prev_char(src, start).map_or(false, is_ascii_alnum_or_slash)
-                && !next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric())
+            !prev_char(src, start).is_some_and(is_ascii_alnum_or_slash)
+                && !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric())
         },
         |c| {
             let has_dot = !c[3].is_empty();
@@ -827,8 +827,8 @@ fn expand_en_calendar_abbrevs(input: &str, t: &EnTables) -> String {
         &t.re_month_abbrev,
         &s,
         |src, start, end| {
-            if prev_char(src, start).map_or(false, is_ascii_alnum_or_slash)
-                || next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric())
+            if prev_char(src, start).is_some_and(is_ascii_alnum_or_slash)
+                || next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric())
             {
                 return false;
             }
@@ -868,8 +868,8 @@ fn expand_en_calendar_abbrevs(input: &str, t: &EnTables) -> String {
         &t.re_day_abbrev,
         &s,
         |src, start, end| {
-            if prev_char(src, start).map_or(false, is_ascii_alnum_or_slash)
-                || next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric())
+            if prev_char(src, start).is_some_and(is_ascii_alnum_or_slash)
+                || next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric())
             {
                 return false;
             }
@@ -966,7 +966,7 @@ where
     let s = replace_bounded(
         &t.re_time,
         &s,
-        |src, _, end| !next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric()),
+        |src, _, end| !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric()),
         |c| {
             let hh: i128 = c[1].parse().unwrap_or(0);
             let mm: i128 = c[2].parse().unwrap_or(0);
@@ -998,7 +998,7 @@ where
     let s = replace_bounded(
         &t.re_hour_ampm,
         &s,
-        |src, _, end| !next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric()),
+        |src, _, end| !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric()),
         |c| {
             let hh: i128 = c[1].parse().unwrap_or(0);
             let suf = if c[2].to_ascii_lowercase().starts_with('a') {
@@ -1014,7 +1014,7 @@ where
     let s = replace_bounded(
         &t.re_currency,
         &s,
-        |src, start, _| !prev_char(src, start).map_or(false, is_ascii_alnum_or_slash),
+        |src, start, _| !prev_char(src, start).is_some_and(is_ascii_alnum_or_slash),
         |c| {
             let sign = c.get(1).map(|m| m.as_str());
             let sym = &c[2];
@@ -1075,7 +1075,7 @@ where
     let s = replace_bounded(
         &t.re_percent,
         &s,
-        |src, start, _| !prev_char(src, start).map_or(false, is_ascii_alnum_or_slash),
+        |src, start, _| !prev_char(src, start).is_some_and(is_ascii_alnum_or_slash),
         |c| {
             let num = match c.get(2) {
                 Some(fp) => format!("{}.{}", &c[1], fp.as_str()),
@@ -1122,8 +1122,8 @@ where
         &t.re_num_unit,
         &s,
         |src, start, end| {
-            !prev_char(src, start).map_or(false, is_ascii_alnum_or_slash)
-                && !next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric())
+            !prev_char(src, start).is_some_and(is_ascii_alnum_or_slash)
+                && !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric())
         },
         |c| {
             let num_s = &c[1];
@@ -1167,10 +1167,10 @@ where
                         && trimmed
                             .chars()
                             .next()
-                            .map_or(false, |c| c.is_ascii_uppercase())
+                            .is_some_and(|c| c.is_ascii_uppercase())
                 }
                 TitleCond::StreetSuffix => {
-                    prev_char(src, start).map_or(false, |c| c.is_ascii_alphanumeric())
+                    prev_char(src, start).is_some_and(|c| c.is_ascii_alphanumeric())
                         && match next_char(src, end) {
                             None => true,
                             Some(c) => c.is_whitespace() || matches!(c, ',' | ';' | ':' | ')'),
@@ -1178,10 +1178,10 @@ where
                 }
                 TitleCond::FollowedByDigit => {
                     let rest = src[end..].trim_start();
-                    rest.chars().next().map_or(false, |c| c.is_ascii_digit())
+                    rest.chars().next().is_some_and(|c| c.is_ascii_digit())
                 }
                 TitleCond::NotFollowedByAlnum => {
-                    !next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric())
+                    !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric())
                 }
             },
             |_| (*repl).to_string(),
@@ -1215,8 +1215,8 @@ where
         &t.re_unit_code_ctx,
         &s,
         |src, start, end| {
-            !prev_char(src, start).map_or(false, is_ascii_alnum_or_slash)
-                && !next_char(src, end).map_or(false, is_ascii_alnum_or_slash)
+            !prev_char(src, start).is_some_and(is_ascii_alnum_or_slash)
+                && !next_char(src, end).is_some_and(is_ascii_alnum_or_slash)
         },
         |c| {
             let label = &c[1];
@@ -1301,8 +1301,8 @@ where
         &t.re_number,
         &s,
         |src, start, end| {
-            !prev_char(src, start).map_or(false, is_ascii_alnum_or_slash)
-                && !next_char(src, end).map_or(false, is_ascii_alnum_or_slash)
+            !prev_char(src, start).is_some_and(is_ascii_alnum_or_slash)
+                && !next_char(src, end).is_some_and(is_ascii_alnum_or_slash)
         },
         |c| {
             let int_part = &c[1];
@@ -1606,8 +1606,8 @@ pub fn normalize_fr(text: &str) -> String {
         &t.re_time,
         text,
         |src, start, end| {
-            !prev_char(src, start).map_or(false, is_fr_alnum_dot_comma)
-                && !next_char(src, end).map_or(false, |c| {
+            !prev_char(src, start).is_some_and(is_fr_alnum_dot_comma)
+                && !next_char(src, end).is_some_and(|c| {
                     c.is_ascii_alphanumeric() || ('\u{00C0}'..='\u{00FF}').contains(&c)
                 })
         },
@@ -1640,7 +1640,7 @@ pub fn normalize_fr(text: &str) -> String {
     let s = replace_bounded(
         &t.re_euro,
         &s,
-        |src, start, _| !prev_char(src, start).map_or(false, is_fr_alnum_or_slash),
+        |src, start, _| !prev_char(src, start).is_some_and(is_fr_alnum_or_slash),
         |c| {
             let num = if let Some(m1) = c.get(1) {
                 m1.as_str().to_string()
@@ -1653,7 +1653,7 @@ pub fn normalize_fr(text: &str) -> String {
     let s = replace_bounded(
         &t.re_dollar,
         &s,
-        |src, start, _| !prev_char(src, start).map_or(false, is_fr_alnum_or_slash),
+        |src, start, _| !prev_char(src, start).is_some_and(is_fr_alnum_or_slash),
         |c| {
             let num = if let Some(m2) = c.get(2) {
                 format!("{}{}", &c[1], m2.as_str())
@@ -1666,7 +1666,7 @@ pub fn normalize_fr(text: &str) -> String {
     let s = replace_bounded(
         &t.re_percent,
         &s,
-        |src, start, _| !prev_char(src, start).map_or(false, is_fr_alnum_or_slash),
+        |src, start, _| !prev_char(src, start).is_some_and(is_fr_alnum_or_slash),
         |c| {
             let num = match c.get(2) {
                 Some(fp) => format!("{},{}", &c[1], fp.as_str()),
@@ -1700,7 +1700,7 @@ pub fn normalize_fr(text: &str) -> String {
                 let rest = &src[end..];
                 let trimmed = rest.trim_start();
                 rest.len() > trimmed.len()
-                    && trimmed.chars().next().map_or(false, |c| {
+                    && trimmed.chars().next().is_some_and(|c| {
                         c.is_ascii_uppercase() || ('\u{00C0}'..='\u{00DE}').contains(&c)
                     })
             },
@@ -1865,13 +1865,13 @@ fn cjk_decimal(s: &str, is_yue: bool) -> String {
 
 fn cjk_num_boundary_ok(src: &str, start: usize, end: usize) -> bool {
     let bad_prev_char =
-        prev_char(src, start).map_or(false, |c| c.is_ascii_alphanumeric() || c == '.');
+        prev_char(src, start).is_some_and(|c| c.is_ascii_alphanumeric() || c == '.');
     let bad_prev_latin_sp = {
         let mut chs = src[..start].chars().rev();
         matches!((chs.next(), chs.next()), (Some(sp), Some(lat)) if sp.is_whitespace() && lat.is_ascii_alphabetic())
     };
     let bad_next_char =
-        next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric() || c == '.');
+        next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric() || c == '.');
     let bad_next_sp_latin = {
         let mut chs = src[end..].chars();
         matches!((chs.next(), chs.next()), (Some(sp), Some(lat)) if sp.is_whitespace() && lat.is_ascii_alphabetic())
@@ -1941,8 +1941,8 @@ fn normalize_cjk_chinese(text: &str, is_yue: bool) -> String {
         &re.iso_date,
         &s,
         |src, start, end| {
-            !prev_char(src, start).map_or(false, |c| c.is_ascii_alphanumeric() || c == '/' || c == '-')
-                && !next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric() || c == '/' || c == '-')
+            !prev_char(src, start).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/' || c == '-')
+                && !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/' || c == '-')
         },
         |c| {
             let mo: u32 = c[2].parse().unwrap_or(0);
@@ -1969,8 +1969,8 @@ fn normalize_cjk_chinese(text: &str, is_yue: bool) -> String {
         &re.time_hms,
         &s,
         |src, start, end| {
-            !prev_char(src, start).map_or(false, |c| c.is_ascii_alphanumeric() || c == ':')
-                && !next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric() || c == ':')
+            !prev_char(src, start).is_some_and(|c| c.is_ascii_alphanumeric() || c == ':')
+                && !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric() || c == ':')
         },
         |c| {
             let hh: i128 = c[1].parse().unwrap_or(99);
@@ -1997,8 +1997,8 @@ fn normalize_cjk_chinese(text: &str, is_yue: bool) -> String {
         &re.time_hm,
         &s,
         |src, start, end| {
-            !prev_char(src, start).map_or(false, |c| c.is_ascii_alphanumeric() || c == ':')
-                && !next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric() || c == ':')
+            !prev_char(src, start).is_some_and(|c| c.is_ascii_alphanumeric() || c == ':')
+                && !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric() || c == ':')
         },
         |c| {
             let hh: i128 = c[1].parse().unwrap_or(99);
@@ -2044,8 +2044,8 @@ fn normalize_cjk_chinese(text: &str, is_yue: bool) -> String {
         &re.currency,
         &s,
         |src, start, end| {
-            !prev_char(src, start).map_or(false, |c| c.is_ascii_alphanumeric())
-                && !next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric())
+            !prev_char(src, start).is_some_and(|c| c.is_ascii_alphanumeric())
+                && !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric())
         },
         |c| {
             let unit = match &c[1] {
@@ -2062,8 +2062,8 @@ fn normalize_cjk_chinese(text: &str, is_yue: bool) -> String {
         &re.unit,
         &s,
         |src, start, end| {
-            !prev_char(src, start).map_or(false, |c| c.is_ascii_alphanumeric() || c == '.')
-                && !next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric())
+            !prev_char(src, start).is_some_and(|c| c.is_ascii_alphanumeric() || c == '.')
+                && !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric())
         },
         |c| {
             let u = match &c[2] {
@@ -2108,8 +2108,8 @@ fn normalize_cjk_chinese(text: &str, is_yue: bool) -> String {
         &re.frac,
         &s,
         |src, start, end| {
-            !prev_char(src, start).map_or(false, |c| c.is_ascii_alphanumeric() || c == '/' || c == '.')
-                && !next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric() || c == '/' || c == '.')
+            !prev_char(src, start).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/' || c == '.')
+                && !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/' || c == '.')
         },
         |c| {
             format!(
@@ -2126,8 +2126,8 @@ fn normalize_cjk_chinese(text: &str, is_yue: bool) -> String {
         &s,
         |src, start, end| {
             cjk_num_boundary_ok(src, start, end)
-                && !prev_char(src, start).map_or(false, |c| c == '-' || c == '/')
-                && !next_char(src, end).map_or(false, |c| c == '-' || c == '/')
+                && !prev_char(src, start).is_some_and(|c| c == '-' || c == '/')
+                && !next_char(src, end).is_some_and(|c| c == '-' || c == '/')
         },
         |c| format!("{}到{}", cjk_decimal(&c[1], is_yue), cjk_decimal(&c[2], is_yue)),
     );
@@ -2137,7 +2137,7 @@ fn normalize_cjk_chinese(text: &str, is_yue: bool) -> String {
         &re.two_clf,
         &s,
         |src, start, _end| {
-            !prev_char(src, start).map_or(false, |c| {
+            !prev_char(src, start).is_some_and(|c| {
                 c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '第'
             })
         },
@@ -2169,7 +2169,7 @@ fn normalize_cjk_chinese(text: &str, is_yue: bool) -> String {
         replace_bounded(
             &re.yue_d,
             &s,
-            |src, _start, end| !next_char(src, end).map_or(false, |c| c.is_ascii_alphanumeric()),
+            |src, _start, end| !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric()),
             |c| format!("{}啲", &c[1]),
         )
     } else {

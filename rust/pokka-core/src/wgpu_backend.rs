@@ -1769,6 +1769,7 @@ async fn read_floats(
 
 impl WgpuEngine {
     #[cfg(feature = "wgpu-gpu")]
+    #[allow(clippy::too_many_arguments)]
     pub fn stream_tokens_blocking<F: FnMut(&[f32])>(
         &self,
         model: &PokkaModel,
@@ -1791,6 +1792,7 @@ impl WgpuEngine {
     }
 
     #[cfg(feature = "wgpu-gpu")]
+    #[allow(clippy::too_many_arguments)]
     pub fn stream_until<F: FnMut(&[f32]) -> bool>(
         &self,
         model: &PokkaModel,
@@ -1814,6 +1816,7 @@ impl WgpuEngine {
 
     /// Decode up to eight frames per submission, honoring the smaller first
     /// audio window. Discard speculative frames beyond EOS before vocoding.
+    #[allow(clippy::too_many_arguments)]
     pub async fn stream_tokens_async<F: FnMut(&[f32])>(
         &self,
         model: &PokkaModel,
@@ -1839,6 +1842,7 @@ impl WgpuEngine {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn stream_until_async<F: FnMut(&[f32]) -> bool>(
         &self,
         model: &PokkaModel,

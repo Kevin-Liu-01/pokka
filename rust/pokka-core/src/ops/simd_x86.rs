@@ -425,10 +425,25 @@ pub(super) unsafe fn quantize_x_q8_64_avx2(
     x_scales: &mut [f32],
     x_gsums: &mut [f32],
 ) {
+    quantize_x_q8_64_avx2_raw(
+        x,
+        xq.as_mut_ptr(),
+        x_scales.as_mut_ptr(),
+        x_gsums.as_mut_ptr(),
+        x_scales.len(),
+    );
+}
+
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn quantize_x_q8_64_avx2_raw(
+    x: &[f32],
+    pq: *mut i8,
+    x_scales: *mut f32,
+    x_gsums: *mut f32,
+    ng: usize,
+) {
     use std::arch::x86_64::*;
-    let ng = x_scales.len();
     let px = x.as_ptr();
-    let pq = xq.as_mut_ptr();
     let sign_mask = _mm256_set1_ps(-0.0);
     let vmin = _mm_set1_epi16(-127);
     let vmax = _mm_set1_epi16(127);
@@ -453,7 +468,7 @@ pub(super) unsafe fn quantize_x_q8_64_avx2(
         let shuf = _mm_movehdup_ps(s128);
         let sums = _mm_add_ps(s128, shuf);
         let shuf2 = _mm_movehl_ps(sums, sums);
-        *x_gsums.get_unchecked_mut(g) = _mm_cvtss_f32(_mm_add_ss(sums, shuf2));
+        *x_gsums.add(g) = _mm_cvtss_f32(_mm_add_ss(sums, shuf2));
 
         let m = _mm256_max_ps(m0, m1);
         let m128 = _mm_max_ps(_mm256_castps256_ps128(m), _mm256_extractf128_ps(m, 1));
@@ -463,7 +478,7 @@ pub(super) unsafe fn quantize_x_q8_64_avx2(
 
         let dst = pq.add(g * 64);
         if amax > 0.0 {
-            *x_scales.get_unchecked_mut(g) = amax / 127.0;
+            *x_scales.add(g) = amax / 127.0;
             let vinv = _mm_set1_ps(127.0 / amax);
             for c in 0..4 {
                 let b = base.add(c * 16);
@@ -477,7 +492,7 @@ pub(super) unsafe fn quantize_x_q8_64_avx2(
                 _mm_storeu_si128(dst.add(c * 16) as *mut __m128i, s8);
             }
         } else {
-            *x_scales.get_unchecked_mut(g) = 0.0;
+            *x_scales.add(g) = 0.0;
             let z = _mm256_setzero_si256();
             _mm256_storeu_si256(dst as *mut __m256i, z);
             _mm256_storeu_si256(dst.add(32) as *mut __m256i, z);
@@ -773,7 +788,7 @@ pub(super) unsafe fn matmul_q8_64_avx512vnni_range(
                 let qb2 = *b2.add(g);
                 let qb3 = *b3.add(g);
 
-                for k in 0..4 {
+                for (k, acc) in tot.iter_mut().enumerate() {
                     let xv = _mm512_loadu_si512(px.add((ti + k) * in_dim + off) as *const __m512i);
                     let a0 = _mm512_dpbusd_epi32(zero, w0, xv);
                     let a1 = _mm512_dpbusd_epi32(zero, w1, xv);
@@ -781,18 +796,18 @@ pub(super) unsafe fn matmul_q8_64_avx512vnni_range(
                     let a3 = _mm512_dpbusd_epi32(zero, w3, xv);
                     let xs = *xg_all.get_unchecked((ti + k) * ng + g);
                     let sx = *xs_all.get_unchecked((ti + k) * ng + g);
-                    tot[k][0] += sc0 * sx * (_mm512_reduce_add_epi32(a0) as f32) + qb0 * xs;
-                    tot[k][1] += sc1 * sx * (_mm512_reduce_add_epi32(a1) as f32) + qb1 * xs;
-                    tot[k][2] += sc2 * sx * (_mm512_reduce_add_epi32(a2) as f32) + qb2 * xs;
-                    tot[k][3] += sc3 * sx * (_mm512_reduce_add_epi32(a3) as f32) + qb3 * xs;
+                    acc[0] += sc0 * sx * (_mm512_reduce_add_epi32(a0) as f32) + qb0 * xs;
+                    acc[1] += sc1 * sx * (_mm512_reduce_add_epi32(a1) as f32) + qb1 * xs;
+                    acc[2] += sc2 * sx * (_mm512_reduce_add_epi32(a2) as f32) + qb2 * xs;
+                    acc[3] += sc3 * sx * (_mm512_reduce_add_epi32(a3) as f32) + qb3 * xs;
                 }
             }
-            for k in 0..4 {
+            for (k, acc) in tot.iter().enumerate() {
                 let dst = out_ptr.add((ti + k) * out_dim + r);
-                *dst = tot[k][0] + bv0;
-                *dst.add(1) = tot[k][1] + bv1;
-                *dst.add(2) = tot[k][2] + bv2;
-                *dst.add(3) = tot[k][3] + bv3;
+                *dst = acc[0] + bv0;
+                *dst.add(1) = acc[1] + bv1;
+                *dst.add(2) = acc[2] + bv2;
+                *dst.add(3) = acc[3] + bv3;
             }
             ti += 4;
         }
@@ -1192,13 +1207,14 @@ pub(super) unsafe fn layer_norm_no_affine_avx2(x: &[f32], mean: f32, inv: f32, o
 }
 
 #[target_feature(enable = "avx2,fma")]
+#[allow(clippy::excessive_precision)]
 pub(super) unsafe fn exp_f32_avx2(x: std::arch::x86_64::__m256) -> std::arch::x86_64::__m256 {
     use std::arch::x86_64::*;
     let x = _mm256_min_ps(
         _mm256_max_ps(x, _mm256_set1_ps(-87.33654)),
         _mm256_set1_ps(88.72284),
     );
-    let log2e = _mm256_set1_ps(1.4426950408889634);
+    let log2e = _mm256_set1_ps(std::f32::consts::LOG2_E);
     let n = _mm256_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(_mm256_mul_ps(
         x, log2e,
     ));
@@ -1217,6 +1233,7 @@ pub(super) unsafe fn exp_f32_avx2(x: std::arch::x86_64::__m256) -> std::arch::x8
 }
 
 #[target_feature(enable = "avx2,fma")]
+#[allow(clippy::excessive_precision)]
 pub(super) unsafe fn gelu_exact_avx2_slice(x: &mut [f32]) {
     use std::arch::x86_64::*;
     let n = x.len();

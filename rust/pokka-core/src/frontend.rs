@@ -59,7 +59,7 @@ fn build_byte_to_unicode() -> [char; 256] {
         }
     }
     let mut table = ['\0'; 256];
-    for (b, c) in bs.into_iter().zip(cs.into_iter()) {
+    for (b, c) in bs.into_iter().zip(cs) {
         table[b as usize] = char::from_u32(c).unwrap();
     }
     table
@@ -861,11 +861,8 @@ impl PokkaFrontend {
             if parts.iter().all(|p| !p.is_empty()) {
                 let mut sub = Vec::with_capacity(parts.len());
                 for p in parts {
-                    if let Some(ipa) = self.lookup_en_word(p, lex, pos_tag, None) {
-                        sub.push(ipa);
-                    } else {
-                        return None;
-                    }
+                    let ipa = self.lookup_en_word(p, lex, pos_tag, None)?;
+                    sub.push(ipa);
                 }
                 return Some(sub.join(" "));
             }
@@ -952,7 +949,7 @@ impl PokkaFrontend {
                         let ok = (1..span.len()).step_by(2).all(|j| span[j] == " ")
                             && (0..span.len())
                                 .step_by(2)
-                                .all(|j| span[j].chars().next().map_or(false, char::is_alphabetic));
+                                .all(|j| span[j].chars().next().is_some_and(char::is_alphabetic));
                         if ok {
                             let phrase: String = span.concat();
                             if let Some(ipa) = lex.multi.get(&phrase.to_lowercase()) {
@@ -999,7 +996,7 @@ impl PokkaFrontend {
 
     fn lookup_fr_word(&self, word: &str, lex: &CompactStrMap) -> Option<Vec<String>> {
         if word.chars().count() == 1 {
-            return lex.get(word).map(|ipa| split_fr_ipa(ipa));
+            return lex.get(word).map(split_fr_ipa);
         }
         let low = word.to_lowercase();
         if self.fr_skip_set.contains(low.as_str()) {
@@ -1036,10 +1033,9 @@ impl PokkaFrontend {
                         && matches!(parts[idx + 1], "il" | "ils" | "elle" | "elles" | "on")
                     {
                         sub.push(vec!["t".to_string()]);
-                    } else if let Some(s) = self.lookup_fr_word(p, lex) {
-                        sub.push(s);
                     } else {
-                        return None;
+                        let s = self.lookup_fr_word(p, lex)?;
+                        sub.push(s);
                     }
                 }
                 let mut out = Vec::new();
@@ -1063,7 +1059,7 @@ impl PokkaFrontend {
         let mut out_ids = Vec::new();
         let mut lit_buf = String::new();
         for tok in items {
-            if tok.chars().next().map_or(false, char::is_alphabetic) {
+            if tok.chars().next().is_some_and(char::is_alphabetic) {
                 if let Some(syms) = self.lookup_fr_word(tok, lex) {
                     let mut p_ids = Vec::new();
                     for s in syms {
@@ -1342,9 +1338,9 @@ pub fn apply_fade_in(pcm: &mut [f32], fade_samples: usize) {
     if k <= 1 {
         return;
     }
-    for i in 0..k {
+    for (i, sample) in pcm.iter_mut().take(k).enumerate() {
         let ramp = 0.5 - 0.5 * (std::f32::consts::PI * (i as f32) / ((k - 1) as f32)).cos();
-        pcm[i] *= ramp;
+        *sample *= ramp;
     }
 }
 

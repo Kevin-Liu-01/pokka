@@ -23,6 +23,15 @@ pub use model::{GenParams, GenStats, PokkaModel};
 #[cfg(any(feature = "wgpu-gpu", feature = "wgpu-web"))]
 pub use wgpu_backend::WgpuEngine;
 
+#[cfg(any(
+    all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"),
+    all(
+        any(target_os = "linux", target_os = "windows"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
+mod gpu_common;
+
 #[cfg(all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"))]
 mod metal_backend;
 #[cfg(all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"))]

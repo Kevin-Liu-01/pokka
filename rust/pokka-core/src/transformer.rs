@@ -694,7 +694,7 @@ impl V4Transformer {
                 }
             }
 
-            // SDPA over 0..attend_len (parallel across heads when KV is non-trivial, with NEON axpy_f32)
+            // SDPA over 0..attend_len (parallel across heads, zero per-layer stack memset)
             let scale = attn.scale;
             let kc_ref: &[f32] = kc;
             let vc_ref: &[f32] = vc;
@@ -705,31 +705,33 @@ impl V4Transformer {
                     head_dim,
                     2 * head_dim,
                     |elem_off, dst| {
-                        let h0 = elem_off / head_dim;
-                        let nh = dst.len() / head_dim;
-                        let mut stack_scores = [0.0f32; 1024];
-                        let mut heap_scores;
-                        let scores: &mut [f32] = if attend_len <= 1024 {
-                            &mut stack_scores[..attend_len]
-                        } else {
-                            heap_scores = vec![0.0f32; attend_len];
-                            &mut heap_scores[..attend_len]
-                        };
-                        for j in 0..nh {
-                            let h = h0 + j;
-                            let kh = h / heads_per_kv;
-                            sdpa_head(
-                                &q_ref[h * head_dim..(h + 1) * head_dim],
-                                kc_ref,
-                                vc_ref,
-                                kh * cap * head_dim,
-                                attend_len,
-                                head_dim,
-                                scale,
-                                scores,
-                                &mut dst[j * head_dim..(j + 1) * head_dim],
-                            );
+                        thread_local! {
+                            static STEP_SCORES: std::cell::RefCell<Vec<f32>> =
+                                const { std::cell::RefCell::new(Vec::new()) };
                         }
+                        STEP_SCORES.with(|cell| {
+                            let mut scores = cell.borrow_mut();
+                            if scores.len() < attend_len {
+                                scores.resize(attend_len, 0.0);
+                            }
+                            let h0 = elem_off / head_dim;
+                            let nh = dst.len() / head_dim;
+                            for j in 0..nh {
+                                let h = h0 + j;
+                                let kh = h / heads_per_kv;
+                                sdpa_head(
+                                    &q_ref[h * head_dim..(h + 1) * head_dim],
+                                    kc_ref,
+                                    vc_ref,
+                                    kh * cap * head_dim,
+                                    attend_len,
+                                    head_dim,
+                                    scale,
+                                    &mut scores[..attend_len],
+                                    &mut dst[j * head_dim..(j + 1) * head_dim],
+                                );
+                            }
+                        });
                     },
                 );
             } else {
@@ -743,7 +745,7 @@ impl V4Transformer {
                         attend_len,
                         head_dim,
                         scale,
-                        &mut sc.scores,
+                        &mut sc.scores[..attend_len],
                         &mut sc.attn_out[h * head_dim..(h + 1) * head_dim],
                     );
                 }

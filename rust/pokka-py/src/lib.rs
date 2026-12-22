@@ -191,13 +191,25 @@ impl PyPokkaEngine {
             .map_err(PyRuntimeError::new_err)?;
         let max_tok =
             max_tokens_per_chunk.unwrap_or_else(|| pokka_core::chunking::default_max_tokens(lang));
+        let mut encode_cache: std::collections::HashMap<String, Vec<u32>> =
+            std::collections::HashMap::new();
         let plan = pokka_core::chunking::split(text, max_tok, true, 25, |s| {
-            processing::encode(py, fe, lang, s, eff_var).map(|tokens| tokens.len())
+            if let Some(ids) = encode_cache.get(s) {
+                return PyResult::Ok(ids.len());
+            }
+            let ids = processing::encode(py, fe, lang, s, eff_var)?;
+            let len = ids.len();
+            encode_cache.insert(s.to_string(), ids);
+            PyResult::Ok(len)
         })?;
         let encoded_chunks = plan
             .into_iter()
             .map(|(ct, is_para)| {
-                processing::encode(py, fe, lang, &ct, eff_var).map(|ids| (ids, is_para))
+                let ids = match encode_cache.remove(&ct) {
+                    Some(ids) => ids,
+                    None => processing::encode(py, fe, lang, &ct, eff_var)?,
+                };
+                Ok((ids, is_para))
             })
             .collect::<PyResult<Vec<_>>>()?;
 

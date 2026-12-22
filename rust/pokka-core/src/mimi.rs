@@ -68,6 +68,21 @@ impl Precision {
 fn project(x: ArrayView2<f32>, weights: &Matrix) -> Matrix {
     let mut y = Matrix::zeros((x.nrows(), weights.nrows()));
     let width = weights.nrows();
+    #[cfg(target_os = "macos")]
+    if let (Some(x_sl), Some(w_sl)) = (x.as_slice(), weights.as_slice()) {
+        if x.nrows() > 0 && width > 0 {
+            ops::sgemm_nt(
+                x.nrows(),
+                width,
+                x.ncols(),
+                1.0,
+                x_sl,
+                w_sl,
+                y.as_slice_mut().unwrap(),
+            );
+            return y;
+        }
+    }
     let min_rows = x
         .nrows()
         .div_ceil(crate::pool::max_workers())
@@ -211,9 +226,9 @@ impl Block {
         let freq: [f32; 32] = std::array::from_fn(|i| 10000f32.powf(-(i as f32) / 32.));
         crate::pool::parallel_chunks_mut(qkv, 1536, 16 * 1536, |elem_off, sub| {
             let pos0 = elem_off / 1536;
-            for (j, row) in sub.chunks_exact_mut(1536).enumerate() {
+            for (j, row) in sub.as_chunks_mut::<1536>().0.iter_mut().enumerate() {
                 let pos = pos0 + j;
-                for head in row[..1024].chunks_exact_mut(64) {
+                for head in row[..1024].as_chunks_mut::<64>().0 {
                     ops::apply_partial_rope_inplace(head, pos, &freq);
                 }
             }
@@ -227,10 +242,10 @@ impl Block {
             8 * 512,
             |elem_off, sub| {
                 let pos0 = elem_off / 512;
-                for (j, row) in sub.chunks_exact_mut(512).enumerate() {
+                for (j, row) in sub.as_chunks_mut::<512>().0.iter_mut().enumerate() {
                     let pos = pos0 + j;
                     let start = (pos + 1).saturating_sub(250);
-                    for (h, head) in row.chunks_exact_mut(64).enumerate() {
+                    for (h, head) in row.as_chunks_mut::<64>().0.iter_mut().enumerate() {
                         let offset = pos * 1536 + h * 64;
                         let q = &qkv[offset..offset + 64];
                         let mut scores = [0.; 250];
@@ -344,9 +359,9 @@ impl CpuMimiEncoder {
 }
 
 enum Backend {
-    Cpu(CpuMimiEncoder),
+    Cpu(Box<CpuMimiEncoder>),
     #[cfg(all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"))]
-    Metal(crate::metal_backend::MimiMetalEncoder),
+    Metal(Box<crate::metal_backend::MimiMetalEncoder>),
     #[cfg(all(
         any(target_os = "linux", target_os = "windows"),
         any(target_arch = "x86_64", target_arch = "aarch64")
@@ -394,7 +409,7 @@ impl MimiEncoder {
             ]);
         }
         Ok(Self {
-            backend: Backend::Cpu(CpuMimiEncoder {
+            backend: Backend::Cpu(Box::new(CpuMimiEncoder {
                 precision: Precision {
                     fp16: st.info("mimi.encoder.init_conv1d.conv.conv.weight")?.dtype == DType::F16,
                 },
@@ -403,7 +418,7 @@ impl MimiEncoder {
                 output: Conv::new(st, "encoder.final_conv1d", 512, 512, 3, 1, true)?,
                 blocks: [Block::new(st, 0)?, Block::new(st, 1)?],
                 downsample: Conv::new(st, "downsample.conv", 512, 32, 32, 16, false)?,
-            }),
+            })),
         })
     }
 
@@ -425,7 +440,7 @@ impl MimiEncoder {
     pub fn with_metal(self) -> Result<Self, String> {
         match self.backend {
             Backend::Cpu(ref cpu) if cpu.precision.fp16 => Ok(Self {
-                backend: Backend::Metal(crate::metal_backend::MimiMetalEncoder::new(cpu)?),
+                backend: Backend::Metal(Box::new(crate::metal_backend::MimiMetalEncoder::new(cpu)?)),
             }),
             _ => Ok(self),
         }

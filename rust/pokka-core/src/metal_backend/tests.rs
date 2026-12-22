@@ -165,7 +165,7 @@ fn metal_stage_profile() {
             unsafe { std::slice::from_raw_parts(result.contents().cast::<u64>(), 4 * n as usize) };
         for (i, name) in ["transformer", "flow"].iter().enumerate() {
             let mut times: Vec<_> = ticks
-                .chunks_exact(4)
+                .as_chunks::<4>().0.iter()
                 .map(|r| r[i * 2 + 1] - r[i * 2])
                 .collect();
             times.sort_unstable();

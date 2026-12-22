@@ -483,10 +483,25 @@ pub(super) unsafe fn quantize_x_q8_64_neon(
     x_scales: &mut [f32],
     x_gsums: &mut [f32],
 ) {
+    quantize_x_q8_64_neon_raw(
+        x,
+        xq.as_mut_ptr(),
+        x_scales.as_mut_ptr(),
+        x_gsums.as_mut_ptr(),
+        x_scales.len(),
+    );
+}
+
+#[inline]
+pub(super) unsafe fn quantize_x_q8_64_neon_raw(
+    x: &[f32],
+    pq: *mut i8,
+    x_scales: *mut f32,
+    x_gsums: *mut f32,
+    ng: usize,
+) {
     use std::arch::aarch64::*;
-    let ng = x_scales.len();
     let px = x.as_ptr();
-    let pq = xq.as_mut_ptr();
     for g in 0..ng {
         let base = px.add(g * 64);
         let mut s0 = vdupq_n_f32(0.0);
@@ -501,11 +516,11 @@ pub(super) unsafe fn quantize_x_q8_64_neon(
             m0 = vmaxq_f32(m0, vabsq_f32(v0));
             m1 = vmaxq_f32(m1, vabsq_f32(v1));
         }
-        *x_gsums.get_unchecked_mut(g) = vaddvq_f32(vaddq_f32(s0, s1));
+        *x_gsums.add(g) = vaddvq_f32(vaddq_f32(s0, s1));
         let amax = vmaxvq_f32(vmaxq_f32(m0, m1));
         let dst = pq.add(g * 64);
         if amax > 0.0 {
-            *x_scales.get_unchecked_mut(g) = amax / 127.0;
+            *x_scales.add(g) = amax / 127.0;
             let vinv = vdupq_n_f32(127.0 / amax);
             let vmin = vdupq_n_s16(-127);
             let vmax = vdupq_n_s16(127);
@@ -521,7 +536,7 @@ pub(super) unsafe fn quantize_x_q8_64_neon(
                 vst1q_s8(dst.add(c * 16), s8);
             }
         } else {
-            *x_scales.get_unchecked_mut(g) = 0.0;
+            *x_scales.add(g) = 0.0;
             let z = vdupq_n_s8(0);
             for c in 0..4 {
                 vst1q_s8(dst.add(c * 16), z);
@@ -602,18 +617,17 @@ pub(super) unsafe fn matvec_q8_64_sdot_range(
             b2_acc = vdotq_s32(b2_acc, vreinterpretq_s8_u8(veorq_u8(vld1q_u8(p2.add(off + 48)), flip)), xv3);
             b3_acc = vdotq_s32(b3_acc, vreinterpretq_s8_u8(veorq_u8(vld1q_u8(p3.add(off + 48)), flip)), xv3);
 
-            let d0 = vaddvq_s32(vaddq_s32(a0, b0_acc)) as f32;
-            let d1 = vaddvq_s32(vaddq_s32(a1, b1_acc)) as f32;
-            let d2 = vaddvq_s32(vaddq_s32(a2, b2_acc)) as f32;
-            let d3 = vaddvq_s32(vaddq_s32(a3, b3_acc)) as f32;
+            let p01 = vpaddq_s32(vaddq_s32(a0, b0_acc), vaddq_s32(a1, b1_acc));
+            let p23 = vpaddq_s32(vaddq_s32(a2, b2_acc), vaddq_s32(a3, b3_acc));
+            let vd = vcvtq_f32_s32(vpaddq_s32(p01, p23));
 
             let xs = *x_gsums.get_unchecked(g);
             let sx = *x_scales.get_unchecked(g);
             let xs128 = 128.0 * xs;
-            tot0 += *s0.add(g) * (sx * d0 + xs128) + *b0.add(g) * xs;
-            tot1 += *s1.add(g) * (sx * d1 + xs128) + *b1.add(g) * xs;
-            tot2 += *s2.add(g) * (sx * d2 + xs128) + *b2.add(g) * xs;
-            tot3 += *s3.add(g) * (sx * d3 + xs128) + *b3.add(g) * xs;
+            tot0 += *s0.add(g) * (sx * vgetq_lane_f32::<0>(vd) + xs128) + *b0.add(g) * xs;
+            tot1 += *s1.add(g) * (sx * vgetq_lane_f32::<1>(vd) + xs128) + *b1.add(g) * xs;
+            tot2 += *s2.add(g) * (sx * vgetq_lane_f32::<2>(vd) + xs128) + *b2.add(g) * xs;
+            tot3 += *s3.add(g) * (sx * vgetq_lane_f32::<3>(vd) + xs128) + *b3.add(g) * xs;
         }
 
         if let Some(b) = bias {
@@ -729,7 +743,7 @@ pub(super) unsafe fn matmul_small_t_q8_64_sdot_range(
             let qb2 = *b2.add(g);
             let qb3 = *b3.add(g);
 
-            for ti in 0..t {
+            for (ti, acc) in tot.iter_mut().enumerate().take(t) {
                 let xptr = px.add(ti * in_dim + off);
                 let xv0 = vld1q_s8(xptr);
                 let xv1 = vld1q_s8(xptr.add(16));
@@ -759,10 +773,10 @@ pub(super) unsafe fn matmul_small_t_q8_64_sdot_range(
                 let xs = *xg_all.get_unchecked(ti * ng + g);
                 let sx = *xs_all.get_unchecked(ti * ng + g);
                 let xs128 = 128.0 * xs;
-                tot[ti][0] += sc0 * (sx * (vaddvq_s32(vaddq_s32(a0, b0a)) as f32) + xs128) + qb0 * xs;
-                tot[ti][1] += sc1 * (sx * (vaddvq_s32(vaddq_s32(a1, b1a)) as f32) + xs128) + qb1 * xs;
-                tot[ti][2] += sc2 * (sx * (vaddvq_s32(vaddq_s32(a2, b2a)) as f32) + xs128) + qb2 * xs;
-                tot[ti][3] += sc3 * (sx * (vaddvq_s32(vaddq_s32(a3, b3a)) as f32) + xs128) + qb3 * xs;
+                acc[0] += sc0 * (sx * (vaddvq_s32(vaddq_s32(a0, b0a)) as f32) + xs128) + qb0 * xs;
+                acc[1] += sc1 * (sx * (vaddvq_s32(vaddq_s32(a1, b1a)) as f32) + xs128) + qb1 * xs;
+                acc[2] += sc2 * (sx * (vaddvq_s32(vaddq_s32(a2, b2a)) as f32) + xs128) + qb2 * xs;
+                acc[3] += sc3 * (sx * (vaddvq_s32(vaddq_s32(a3, b3a)) as f32) + xs128) + qb3 * xs;
             }
         }
 
@@ -770,12 +784,12 @@ pub(super) unsafe fn matmul_small_t_q8_64_sdot_range(
         let bv1 = bias.map_or(0.0, |bs| *bs.get_unchecked(r + 1));
         let bv2 = bias.map_or(0.0, |bs| *bs.get_unchecked(r + 2));
         let bv3 = bias.map_or(0.0, |bs| *bs.get_unchecked(r + 3));
-        for ti in 0..t {
+        for (ti, acc) in tot.iter().enumerate().take(t) {
             let dst = out_ptr.add(ti * out_dim + r);
-            *dst = tot[ti][0] + bv0;
-            *dst.add(1) = tot[ti][1] + bv1;
-            *dst.add(2) = tot[ti][2] + bv2;
-            *dst.add(3) = tot[ti][3] + bv3;
+            *dst = acc[0] + bv0;
+            *dst.add(1) = acc[1] + bv1;
+            *dst.add(2) = acc[2] + bv2;
+            *dst.add(3) = acc[3] + bv3;
         }
         r += 4;
     }
@@ -794,7 +808,7 @@ pub(super) unsafe fn matmul_small_t_q8_64_sdot_range(
             let w3 = vreinterpretq_s8_u8(veorq_u8(vld1q_u8(p.add(off + 48)), flip));
             let sc = *s.add(g);
             let qb = *b.add(g);
-            for ti in 0..t {
+            for (ti, slot) in tot.iter_mut().enumerate().take(t) {
                 let xptr = px.add(ti * in_dim + off);
                 let mut acc = vdotq_s32(vdupq_n_s32(0), w0, vld1q_s8(xptr));
                 acc = vdotq_s32(acc, w1, vld1q_s8(xptr.add(16)));
@@ -802,22 +816,23 @@ pub(super) unsafe fn matmul_small_t_q8_64_sdot_range(
                 acc = vdotq_s32(acc, w3, vld1q_s8(xptr.add(48)));
                 let xs = *xg_all.get_unchecked(ti * ng + g);
                 let sx = *xs_all.get_unchecked(ti * ng + g);
-                tot[ti] += sc * (sx * (vaddvq_s32(acc) as f32) + 128.0 * xs) + qb * xs;
+                *slot += sc * (sx * (vaddvq_s32(acc) as f32) + 128.0 * xs) + qb * xs;
             }
         }
         let bv = bias.map_or(0.0, |bs| *bs.get_unchecked(r));
-        for ti in 0..t {
-            *out_ptr.add(ti * out_dim + r) = tot[ti] + bv;
+        for (ti, &slot) in tot.iter().enumerate().take(t) {
+            *out_ptr.add(ti * out_dim + r) = slot + bv;
         }
         r += 1;
     }
 }
 
 #[inline]
+#[allow(clippy::excessive_precision)]
 pub(super) unsafe fn exp_f32_neon(x: std::arch::aarch64::float32x4_t) -> std::arch::aarch64::float32x4_t {
     use std::arch::aarch64::*;
     let x = vminq_f32(vmaxq_f32(x, vdupq_n_f32(-87.33654)), vdupq_n_f32(88.72284));
-    let log2e = vdupq_n_f32(1.4426950408889634);
+    let log2e = vdupq_n_f32(std::f32::consts::LOG2_E);
     let n = vrndnq_f32(vmulq_f32(x, log2e));
     let r = vfmsq_f32(x, n, vdupq_n_f32(0.693145751953125));
     let r = vfmsq_f32(r, n, vdupq_n_f32(1.428606765330187e-6));
@@ -834,6 +849,7 @@ pub(super) unsafe fn exp_f32_neon(x: std::arch::aarch64::float32x4_t) -> std::ar
 }
 
 #[inline]
+#[allow(clippy::excessive_precision)]
 pub(super) unsafe fn gelu_exact_neon_slice(x: &mut [f32]) {
     use std::arch::aarch64::*;
     let n = x.len();

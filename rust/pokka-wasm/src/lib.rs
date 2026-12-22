@@ -37,6 +37,8 @@ fn emit_pcm(on_chunk: &Function, samples: &[f32], total_samples: &mut usize) {
     let _ = on_chunk.call1(&JsValue::NULL, &arr);
 }
 
+type PreparedChunks<'a> = (usize, &'a [f32], Vec<(Vec<u32>, bool)>);
+
 impl PokkaWasm {
     fn prepare_chunks<'a>(
         &'a self,
@@ -44,7 +46,7 @@ impl PokkaWasm {
         lang: &str,
         voice: &str,
         variety: Option<&str>,
-    ) -> Result<(usize, &'a [f32], Vec<(Vec<u32>, bool)>), JsValue> {
+    ) -> Result<PreparedChunks<'a>, JsValue> {
         let eff_var = variety.or_else(|| (lang == "en").then_some("en-US"));
         let (v_frames, v_lat) = self
             .model
@@ -217,6 +219,7 @@ impl PokkaWasm {
     }
 
     /// One-shot synthesis on WASM CPU returning a single Float32Array (24 kHz mono).
+    #[allow(clippy::too_many_arguments)]
     pub fn synthesize_text_cpu(
         &self,
         text: &str,

@@ -1,7 +1,6 @@
 use super::driver::{CudaStream, DeviceBuffer};
 use super::kernels::{Kernels, Linear};
-use crate::cuda_launch;
-use crate::{ops::QLinear, PokkaModel};
+use crate::{cuda_launch, gpu_common, ops::QLinear, PokkaModel};
 
 const DIM: usize = 640;
 const HOPS: usize = 8;
@@ -41,25 +40,8 @@ pub(super) struct Vocos {
 
 impl Vocos {
     pub fn new(g: &Kernels, m: &PokkaModel) -> Result<Self, String> {
+        gpu_common::validate_vocos_layout(m, "CUDA")?;
         let v = &m.vocos;
-        let c = &v.cfg;
-        if (
-            c.dim,
-            c.in_dim,
-            c.upsample_factor,
-            c.n_fft,
-            c.hop_length,
-            c.pre_right_pad,
-            c.istft_lookahead_hops,
-        ) != (640, 32, 8, 960, 240, 1, 2)
-            || (c.log_mag_min, c.log_mag_max) != (-12., 6.)
-            || c.lookahead_frames != 2
-            || v.blocks.iter().map(|b| b.dwconv.right_pad).sum::<usize>() != 6
-            || v.pre_conv.weight.len() != DIM * 96
-            || v.pre_conv.bias.len() != DIM
-        {
-            return Err("unsupported CUDA vocoder layout".into());
-        }
         let norm = |w: &[f32], b: &[f32]| -> Result<[DeviceBuffer; 2], String> {
             if w.len() != DIM || b.len() != DIM {
                 return Err("invalid Vocos normalization".into());
@@ -92,12 +74,7 @@ impl Vocos {
                 right: b.dwconv.right_pad,
             });
         }
-        let twiddle: Vec<_> = (0..960)
-            .flat_map(|i| {
-                let (s, c) = (std::f64::consts::TAU * i as f64 / 960.).sin_cos();
-                [c as f32, s as f32]
-            })
-            .collect();
+        let twiddle = gpu_common::vocos_twiddle_960();
         let buf = |width| g.scratch(TILE * width * 2);
         Ok(Self {
             pre: g.data(&v.pre_conv.weight)?,

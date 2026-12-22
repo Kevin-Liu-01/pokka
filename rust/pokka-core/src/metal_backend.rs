@@ -8,6 +8,7 @@ pub(crate) use mimi::MimiMetalEncoder;
 mod transformer;
 mod vocos;
 
+use crate::gpu_common;
 use crate::{model::SimpleRng, GenParams, GenStats, PokkaModel};
 use kernels::Kernels;
 use metal::{Buffer, CommandBuffer, CommandBufferRef, MTLCommandBufferStatus};
@@ -81,71 +82,55 @@ impl Output {
 }
 
 impl MetalEngine {
-    fn validate(model: &PokkaModel, capacity: usize) -> Result<(), String> {
-        let a = &model.config.arch;
-        let d = a.d_model;
-        let cond = a.cond_dim();
-        let rotary = a.rope_dims();
-        let z_ok = match &model.z_proj {
-            Some(l) => l.in_dim == d && l.out_dim == cond,
-            None => cond == d,
-        };
-        if !(32..=4096).contains(&capacity)
-            || !matches!(d, 640 | 1024)
-            || a.num_heads != d / 64
-            || a.dim_feedforward != 3 * d
-            || !a.prefix_lm
-            || !a.four_norm
-            || a.ldim() != 32
-            || a.num_kv_heads == 0
-            || !a.num_heads.is_multiple_of(a.num_kv_heads)
-            || cond == 0
-            || !cond.is_multiple_of(64)
-            || rotary > 64
-            || !rotary.is_multiple_of(2)
-            || a.flow_dim != 768
-            || model.transformer.layers.is_empty()
-            || model.emb_std.len() != 32
-            || model.emb_mean.len() != 32
-            || model.bos_emb.len() != 32
-            || model.flow_net.t_const.len() != 768
-            || model.out_norm.len() != d
-            || model.bos_before_voice.len() != d
-            || model.embed_rows == 0
-            || model.embed_weight.len() != model.embed_rows * d
-            || (model.input_linear.in_dim, model.input_linear.out_dim) != (32, d)
-            || (model.speaker_proj.in_dim, model.speaker_proj.out_dim) != (32, d)
-            || !z_ok
-        {
-            return Err("unsupported Metal model or cache size".into());
+    fn init_shared(
+        model: &PokkaModel,
+        capacity: usize,
+    ) -> Result<(Kernels, flow::Flow, vocos::Vocos), String> {
+        gpu_common::validate_model(model, capacity, "Metal")?;
+        let g = Kernels::new()?;
+        let flow = flow::Flow::new(&g, model)?;
+        let vocos = vocos::Vocos::new(&g, model)?;
+        Ok((g, flow, vocos))
+    }
+
+    fn assemble(
+        g: Kernels,
+        bos_emb: Vec<f32>,
+        capacity: usize,
+        transformer: transformer::Transformer,
+        flow: flow::Flow,
+        vocos: vocos::Vocos,
+    ) -> Self {
+        Self {
+            capacity,
+            transformer,
+            flow,
+            vocos,
+            bos_emb,
+            latents: g.scratch(capacity * 32 * 4),
+            noise_buf: g.shared_bytes(capacity * 32 * 4),
+            prev_buf: g.shared_bytes(32 * 2),
+            outputs: std::array::from_fn(|_| Output {
+                pcm: g.readback(MAX_BATCH * FRAME),
+                eos: g.readback(capacity),
+            }),
+            g,
         }
-        Ok(())
     }
 
     pub fn new(model: &PokkaModel, capacity: usize) -> Result<Self, String> {
-        Self::validate(model, capacity)?;
         autoreleasepool(|| {
-            let g = Kernels::new()?;
-
-            Ok(Self {
-                capacity,
-                transformer: transformer::Transformer::new(
-                    &g,
-                    model,
-                    capacity.next_multiple_of(32),
-                )?,
-                flow: flow::Flow::new(&g, model)?,
-                vocos: vocos::Vocos::new(&g, model)?,
-                bos_emb: model.bos_emb.clone(),
-                latents: g.scratch(capacity * 32 * 4),
-                noise_buf: g.shared_bytes(capacity * 32 * 4),
-                prev_buf: g.shared_bytes(32 * 2),
-                outputs: std::array::from_fn(|_| Output {
-                    pcm: g.readback(MAX_BATCH * FRAME),
-                    eos: g.readback(capacity),
-                }),
+            let (g, flow, vocos) = Self::init_shared(model, capacity)?;
+            let transformer =
+                transformer::Transformer::new(&g, model, capacity.next_multiple_of(32))?;
+            Ok(Self::assemble(
                 g,
-            })
+                model.bos_emb.clone(),
+                capacity,
+                transformer,
+                flow,
+                vocos,
+            ))
         })
     }
 
@@ -156,21 +141,10 @@ impl MetalEngine {
         mut model: Box<PokkaModel>,
         capacity: usize,
     ) -> Result<Self, (Box<PokkaModel>, String)> {
-        if let Err(e) = Self::validate(&model, capacity) {
-            return Err((model, e));
-        }
         autoreleasepool(|| {
-            let g = match Kernels::new() {
-                Ok(g) => g,
-                Err(e) => return Err((model, e)),
-            };
             // Upload smaller components first while `model` is still completely intact,
             // so any error returns an unmutated `PokkaModel` for fallback backends.
-            let flow = match flow::Flow::new(&g, &model) {
-                Ok(f) => f,
-                Err(e) => return Err((model, e)),
-            };
-            let vocos = match vocos::Vocos::new(&g, &model) {
+            let (g, flow, vocos) = match Self::init_shared(&model, capacity) {
                 Ok(v) => v,
                 Err(e) => return Err((model, e)),
             };
@@ -184,21 +158,7 @@ impl MetalEngine {
                 Err(e) => return Err((model, e)),
             };
             drop(model);
-            Ok(Self {
-                capacity,
-                transformer,
-                flow,
-                vocos,
-                bos_emb,
-                latents: g.scratch(capacity * 32 * 4),
-                noise_buf: g.shared_bytes(capacity * 32 * 4),
-                prev_buf: g.shared_bytes(32 * 2),
-                outputs: std::array::from_fn(|_| Output {
-                    pcm: g.readback(MAX_BATCH * FRAME),
-                    eos: g.readback(capacity),
-                }),
-                g,
-            })
+            Ok(Self::assemble(g, bos_emb, capacity, transformer, flow, vocos))
         })
     }
 
@@ -306,29 +266,23 @@ impl MetalEngine {
             let noise_dst = unsafe {
                 std::slice::from_raw_parts_mut(self.noise_buf.contents().cast::<f32>(), limit * 32)
             };
-            let mut fill_noise = |range: std::ops::Range<usize>| {
-                for i in range {
-                    let row = &mut noise_dst[i * 32..(i + 1) * 32];
-                    if let Some(v) = noise_override.and_then(|x| x.get(i * 32..i * 32 + 32)) {
-                        row.copy_from_slice(v);
-                    } else {
-                        rng.fill_normal(row, std_dev);
-                    }
-                }
-            };
-            fill_noise(0..first_end);
+            gpu_common::fill_noise_range(noise_dst, 0..first_end, &mut rng, std_dev, noise_override);
             let prev_dst = unsafe {
                 std::slice::from_raw_parts_mut(self.prev_buf.contents().cast::<u16>(), 32)
             };
-            for (o, &v) in prev_dst.iter_mut().zip(&self.bos_emb) {
-                *o = half::f16::from_f32(v).to_bits();
-            }
+            gpu_common::f32_to_f16_bits(&self.bos_emb, prev_dst);
             let prepare = |start, end, index| {
                 self.prepare(start, end, index, prefix, &self.noise_buf, &self.prev_buf)
             };
             let mut batch = prepare(0, first_end, 0);
             batch.submit();
-            fill_noise(first_end..limit);
+            gpu_common::fill_noise_range(
+                noise_dst,
+                first_end..limit,
+                &mut rng,
+                std_dev,
+                noise_override,
+            );
             let chunk = params.chunk_frames.clamp(1, MAX_BATCH);
             let max_onset_step = first_end + 8;
             let mut speech_started = false;
@@ -354,16 +308,12 @@ impl MetalEngine {
                 }
                 decode_ms += gpu_ms(&batch.decode);
                 let out = &self.outputs[batch.index];
-                for (i, &score) in Output::read(&out.eos, batch.start, batch.end - batch.start)
-                    .iter()
-                    .enumerate()
-                {
-                    let step = batch.start + i;
-                    if step >= params.min_steps_before_eos && score > params.eos_threshold {
-                        limit = limit.min(step.saturating_add(params.steps_after_eos.max(1)));
-                        break;
-                    }
-                }
+                gpu_common::update_eos_limit(
+                    Output::read(&out.eos, batch.start, batch.end - batch.start),
+                    batch.start,
+                    params,
+                    &mut limit,
+                );
                 if batch.end >= limit {
                     next = None;
                 } else if next.as_ref().is_some_and(|b| b.end > limit) {

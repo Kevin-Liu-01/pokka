@@ -82,6 +82,7 @@ impl Flow {
             delta: buf(),
         })
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn step(
         &self,
         p: &Pass,

@@ -202,45 +202,23 @@ impl CausalConv1d {
         pending: &mut Vec<f32>,
         weight_t: Option<&[f32]>,
     ) -> (Vec<f32>, usize, Vec<f32>) {
-        let cin = self.in_channels;
-        let t_pend = pending.len() / cin;
-        let mut buf = Vec::with_capacity((t_pend + t_x) * cin);
-        buf.extend_from_slice(pending);
-        buf.extend_from_slice(x);
-        let n_buf = t_pend + t_x;
-
-        if self.right_pad == 0 {
-            pending.clear();
-            if self.left_pad == 0 {
-                let out = self.convolve(&buf, n_buf, weight_t);
-                return (out, n_buf, buf);
-            }
-            let mut x_cat = Vec::with_capacity((self.left_pad + n_buf) * cin);
-            x_cat.extend_from_slice(cache);
-            x_cat.extend_from_slice(&buf);
-            let out = self.convolve(&x_cat, self.left_pad + n_buf, weight_t);
-            let keep_start = n_buf * cin;
-            cache.clear();
-            cache.extend_from_slice(&x_cat[keep_start..]);
-            return (out, n_buf, buf);
-        }
-
-        if n_buf <= self.right_pad {
-            *pending = buf;
-            return (Vec::new(), 0, Vec::new());
-        }
-        let n_out = n_buf - self.right_pad;
-        let mut x_cat = Vec::with_capacity((self.left_pad + n_buf) * cin);
-        x_cat.extend_from_slice(cache);
-        x_cat.extend_from_slice(&buf);
-        let out = self.convolve(&x_cat, self.left_pad + n_buf, weight_t);
-        let aligned_in = buf[..n_out * cin].to_vec();
-        pending.clear();
-        pending.extend_from_slice(&buf[n_out * cin..]);
-        if self.left_pad > 0 {
-            cache.clear();
-            cache.extend_from_slice(&x_cat[n_out * cin..(n_out + self.left_pad) * cin]);
-        }
+        let mut buf = Vec::new();
+        let mut x_cat = Vec::new();
+        let mut out = Vec::new();
+        let mut aligned_in = Vec::new();
+        let n_out = self.step_into(
+            x,
+            t_x,
+            cache,
+            pending,
+            weight_t,
+            &mut buf,
+            &mut x_cat,
+            &mut out,
+            &mut aligned_in,
+        );
+        out.truncate(n_out * self.out_channels);
+        aligned_in.truncate(n_out * self.in_channels);
         (out, n_out, aligned_in)
     }
 
@@ -534,7 +512,7 @@ impl CausalVocos {
         let (_, up_norm_b) = st.load_f32("vocos.up_norm.bias")?;
 
         let mut blocks = Vec::with_capacity(cfg.num_layers);
-        for i in 0..cfg.num_layers {
+        for (i, &right_pad) in block_right_pads.iter().enumerate() {
             let bp = format!("vocos.blocks.{i}");
             let dwconv = CausalConv1d::load(
                 st,
@@ -543,7 +521,7 @@ impl CausalVocos {
                 cfg.dim,
                 cfg.kernel_size,
                 cfg.dim,
-                block_right_pads[i],
+                right_pad,
             )?;
             let (_, norm_w) = st.load_f32(&format!("{bp}.norm.weight"))?;
             let (_, norm_b) = st.load_f32(&format!("{bp}.norm.bias"))?;
@@ -659,7 +637,12 @@ impl CausalVocos {
         pad_q[..3 * frame_stride].copy_from_slice(&state.ola_quarters);
 
         let dst_all = &mut pad_q[3 * frame_stride..];
+        let scratch_len = self.irfft.get_scratch_len();
         pool::parallel_chunks_mut(dst_all, frame_stride, 2 * frame_stride, |elem_off, sub| {
+            thread_local! {
+                static IRFFT_SCRATCH: std::cell::RefCell<Vec<Complex32>> =
+                    const { std::cell::RefCell::new(Vec::new()) };
+            }
             let s0 = elem_off / frame_stride;
             let ns = sub.len() / frame_stride;
             let mut stack_spec = [Complex32::new(0.0, 0.0); 513];
@@ -678,31 +661,37 @@ impl CausalVocos {
                 heap_frame = vec![0.0f32; n_fft];
                 &mut heap_frame[..n_fft]
             };
-            let mut scratch = self.irfft.make_scratch_vec();
-            for j in 0..ns {
-                let s = s0 + j;
-                let row = &spec_params[s * stride..(s + 1) * stride];
-                // SAFETY: Complex32 is #[repr(C)] { re: f32, im: f32 }.
-                let spec_f32 = unsafe {
-                    std::slice::from_raw_parts_mut(spectrum.as_mut_ptr() as *mut f32, 2 * half)
-                };
-                vocos_polar_to_complex(
-                    &row[..half],
-                    &row[half..2 * half],
-                    self.cfg.log_mag_min,
-                    self.cfg.log_mag_max,
-                    spec_f32,
-                );
-                spectrum[0].im = 0.0;
-                spectrum[half - 1].im = 0.0;
-                self.irfft
-                    .process_with_scratch(spectrum, frame, &mut scratch)
-                    .expect("irfft failed");
-                let dst = &mut sub[j * frame_stride..(j + 1) * frame_stride];
-                for i in 0..n_fft {
-                    dst[i] = frame[i] * self.window_norm[i];
+            IRFFT_SCRATCH.with(|cell| {
+                let mut scratch = cell.borrow_mut();
+                if scratch.len() < scratch_len {
+                    scratch.resize(scratch_len, Complex32::new(0.0, 0.0));
                 }
-            }
+                let scratch_slice = &mut scratch[..scratch_len];
+                for j in 0..ns {
+                    let s = s0 + j;
+                    let row = &spec_params[s * stride..(s + 1) * stride];
+                    // SAFETY: Complex32 is #[repr(C)] { re: f32, im: f32 }.
+                    let spec_f32 = unsafe {
+                        std::slice::from_raw_parts_mut(spectrum.as_mut_ptr() as *mut f32, 2 * half)
+                    };
+                    vocos_polar_to_complex(
+                        &row[..half],
+                        &row[half..2 * half],
+                        self.cfg.log_mag_min,
+                        self.cfg.log_mag_max,
+                        spec_f32,
+                    );
+                    spectrum[0].im = 0.0;
+                    spectrum[half - 1].im = 0.0;
+                    self.irfft
+                        .process_with_scratch(spectrum, frame, scratch_slice)
+                        .expect("irfft failed");
+                    let dst = &mut sub[j * frame_stride..(j + 1) * frame_stride];
+                    for i in 0..n_fft {
+                        dst[i] = frame[i] * self.window_norm[i];
+                    }
+                }
+            });
         });
 
         self.overlap_add_quarters(pad_q, s_hops, &mut state.ola_quarters)

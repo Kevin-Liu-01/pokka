@@ -139,7 +139,7 @@ impl<'a> SafeTensors<'a> {
         let header_len_u64 = u64::from_le_bytes(len_buf);
         if 8u64
             .checked_add(header_len_u64)
-            .map_or(true, |end| end > file_len)
+            .is_none_or(|end| end > file_len)
         {
             return Err(format!(
                 "Invalid safetensors header length: {header_len_u64} > {}",
@@ -190,32 +190,69 @@ impl<'a> SafeTensors<'a> {
         }
     }
 
+    /// Read a native-endian primitive tensor (`f32`, `u16`, `u32`) directly into its
+    /// destination `Vec<T>` without allocating an intermediate `Vec<u8>` or byte-swapping.
+    #[cfg(target_endian = "little")]
+    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+    fn read_le_vec<T: Copy + Default>(&self, info: &TensorInfo, name: &str) -> Result<Vec<T>, String> {
+        let elem = std::mem::size_of::<T>();
+        let byte_len = info.end - info.start;
+        let n = byte_len / elem;
+        let used_bytes = n * elem;
+        let mut out = vec![T::default(); n];
+        // SAFETY: `T` is a plain primitive (`f32`/`u16`/`u32`) with no invalid bit patterns
+        // and `out` is initialized for `used_bytes` contiguous bytes.
+        let dst = unsafe { std::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<u8>(), used_bytes) };
+        match &self.source {
+            Source::Bytes(data) => dst.copy_from_slice(&data[info.start..info.start + used_bytes]),
+            #[cfg(not(target_arch = "wasm32"))]
+            Source::File { file, data_start } => {
+                let mut f = file.borrow_mut();
+                f.seek(SeekFrom::Start(data_start + info.start as u64))
+                    .map_err(|e| format!("Failed to seek to tensor '{name}': {e}"))?;
+                f.read_exact(dst)
+                    .map_err(|e| format!("Failed to read tensor '{name}': {e}"))?;
+            }
+        }
+        Ok(out)
+    }
+
     pub fn load_f32(&self, name: &str) -> Result<(Vec<usize>, Vec<f32>), String> {
-        let (info, raw) = self.read_raw(name)?;
+        let info = self.info(name)?;
         let out = match info.dtype {
             DType::F32 => {
-                let n = raw.len() / 4;
-                let mut v = Vec::with_capacity(n);
-                for chunk in raw.chunks_exact(4) {
-                    v.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+                #[cfg(target_endian = "little")]
+                {
+                    self.read_le_vec::<f32>(info, name)?
                 }
-                v
+                #[cfg(not(target_endian = "little"))]
+                {
+                    let (_, raw) = self.read_raw(name)?;
+                    raw.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(f32::from_le_bytes)
+                        .collect()
+                }
             }
             DType::F16 => {
-                let n = raw.len() / 2;
-                let mut v = Vec::with_capacity(n);
-                for chunk in raw.chunks_exact(2) {
-                    v.push(f16::from_le_bytes([chunk[0], chunk[1]]).to_f32());
-                }
-                v
+                let (_, raw) = self.read_raw(name)?;
+                raw.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(|b| f16::from_le_bytes(b).to_f32())
+                    .collect()
             }
             DType::BF16 => {
-                let n = raw.len() / 2;
-                let mut v = Vec::with_capacity(n);
-                for chunk in raw.chunks_exact(2) {
-                    v.push(bf16::from_le_bytes([chunk[0], chunk[1]]).to_f32());
-                }
-                v
+                let (_, raw) = self.read_raw(name)?;
+                raw.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(|b| bf16::from_le_bytes(b).to_f32())
+                    .collect()
             }
             other => {
                 return Err(format!("Cannot load tensor '{name}' ({other:?}) as f32"));
@@ -227,33 +264,41 @@ impl<'a> SafeTensors<'a> {
     /// Load a floating-point tensor as IEEE-754 `f16` bit patterns (`u16`).
     /// For `F16` tensors this preserves exact bits while halving RAM vs `Vec<f32>`.
     pub fn load_f16_bits(&self, name: &str) -> Result<(Vec<usize>, Vec<u16>), String> {
-        let (info, raw) = self.read_raw(name)?;
+        let info = self.info(name)?;
         let out = match info.dtype {
             DType::F16 => {
-                let n = raw.len() / 2;
-                let mut v = Vec::with_capacity(n);
-                for chunk in raw.chunks_exact(2) {
-                    v.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+                #[cfg(target_endian = "little")]
+                {
+                    self.read_le_vec::<u16>(info, name)?
                 }
-                v
+                #[cfg(not(target_endian = "little"))]
+                {
+                    let (_, raw) = self.read_raw(name)?;
+                    raw.as_chunks::<2>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(u16::from_le_bytes)
+                        .collect()
+                }
             }
             DType::F32 => {
-                let n = raw.len() / 4;
-                let mut v = Vec::with_capacity(n);
-                for chunk in raw.chunks_exact(4) {
-                    let f = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                    v.push(f16::from_f32(f).to_bits());
-                }
-                v
+                let (_, raw) = self.read_raw(name)?;
+                raw.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(|b| f16::from_f32(f32::from_le_bytes(b)).to_bits())
+                    .collect()
             }
             DType::BF16 => {
-                let n = raw.len() / 2;
-                let mut v = Vec::with_capacity(n);
-                for chunk in raw.chunks_exact(2) {
-                    let f = bf16::from_le_bytes([chunk[0], chunk[1]]).to_f32();
-                    v.push(f16::from_f32(f).to_bits());
-                }
-                v
+                let (_, raw) = self.read_raw(name)?;
+                raw.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(|b| f16::from_f32(bf16::from_le_bytes(b).to_f32()).to_bits())
+                    .collect()
             }
             other => {
                 return Err(format!("Cannot load tensor '{name}' ({other:?}) as f16"));
@@ -263,15 +308,22 @@ impl<'a> SafeTensors<'a> {
     }
 
     pub fn load_u32(&self, name: &str) -> Result<(Vec<usize>, Vec<u32>), String> {
-        let (info, raw) = self.read_raw(name)?;
+        let info = self.info(name)?;
         if info.dtype != DType::U32 {
             return Err(format!("Expected U32 for '{name}', got {:?}", info.dtype));
         }
-        let n = raw.len() / 4;
-        let mut v = Vec::with_capacity(n);
-        for chunk in raw.chunks_exact(4) {
-            v.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
-        }
+        #[cfg(target_endian = "little")]
+        let v = self.read_le_vec::<u32>(info, name)?;
+        #[cfg(not(target_endian = "little"))]
+        let v = {
+            let (_, raw) = self.read_raw(name)?;
+            raw.as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .map(u32::from_le_bytes)
+                .collect()
+        };
         Ok((info.shape.clone(), v))
     }
 

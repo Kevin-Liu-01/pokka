@@ -454,7 +454,6 @@ impl QLinear {
         out: &mut [f32],
     ) {
         let ng = self.in_dim / gs;
-        let mut x_gsums = [0.0f32; 128];
         debug_assert!(ng <= 128);
         let row_bytes = self.in_dim;
         let min_rows = (32768 / self.in_dim.max(64)).clamp(32, 128);
@@ -465,17 +464,20 @@ impl QLinear {
             && self.out_dim >= 64
             && std::arch::is_aarch64_feature_detected!("dotprod")
         {
-            let mut xq = [0i8; 8192];
-            let mut x_scales = [0.0f32; 128];
-            unsafe {
-                simd_arm::quantize_x_q8_64_neon(
-                    x,
-                    &mut xq[..self.in_dim],
-                    &mut x_scales[..ng],
-                    &mut x_gsums[..ng],
-                );
-            }
-            let (xq_s, xs_s, xg_s) = (&xq[..self.in_dim], &x_scales[..ng], &x_gsums[..ng]);
+            let mut xq = std::mem::MaybeUninit::<[i8; 8192]>::uninit();
+            let mut x_scales = std::mem::MaybeUninit::<[f32; 128]>::uninit();
+            let mut x_gsums_u = std::mem::MaybeUninit::<[f32; 128]>::uninit();
+            let (xq_s, xs_s, xg_s) = unsafe {
+                let xq_ptr = xq.as_mut_ptr().cast::<i8>();
+                let xs_ptr = x_scales.as_mut_ptr().cast::<f32>();
+                let xg_ptr = x_gsums_u.as_mut_ptr().cast::<f32>();
+                simd_arm::quantize_x_q8_64_neon_raw(x, xq_ptr, xs_ptr, xg_ptr, ng);
+                (
+                    std::slice::from_raw_parts(xq_ptr, self.in_dim),
+                    std::slice::from_raw_parts(xs_ptr, ng),
+                    std::slice::from_raw_parts(xg_ptr, ng),
+                )
+            };
             pool::parallel_chunks_mut(out, 4, min_rows, |r0, chunk| unsafe {
                 simd_arm::matvec_q8_64_sdot_range(
                     xq_s, xs_s, xg_s, packed, scales, qbiases, bias, row_bytes, ng, r0, chunk,
@@ -488,17 +490,20 @@ impl QLinear {
         if gs == 64 && self.in_dim <= 8192 && self.out_dim >= 64 {
             let has_vnni = simd_x86::has_avx512_vnni();
             if has_vnni || simd_x86::has_avx2_fma() {
-                let mut xq = [0i8; 8192];
-                let mut x_scales = [0.0f32; 128];
-                unsafe {
-                    simd_x86::quantize_x_q8_64_avx2(
-                        x,
-                        &mut xq[..self.in_dim],
-                        &mut x_scales[..ng],
-                        &mut x_gsums[..ng],
-                    );
-                }
-                let (xq_s, xs_s, xg_s) = (&xq[..self.in_dim], &x_scales[..ng], &x_gsums[..ng]);
+                let mut xq = std::mem::MaybeUninit::<[i8; 8192]>::uninit();
+                let mut x_scales = std::mem::MaybeUninit::<[f32; 128]>::uninit();
+                let mut x_gsums_u = std::mem::MaybeUninit::<[f32; 128]>::uninit();
+                let (xq_s, xs_s, xg_s) = unsafe {
+                    let xq_ptr = xq.as_mut_ptr().cast::<i8>();
+                    let xs_ptr = x_scales.as_mut_ptr().cast::<f32>();
+                    let xg_ptr = x_gsums_u.as_mut_ptr().cast::<f32>();
+                    simd_x86::quantize_x_q8_64_avx2_raw(x, xq_ptr, xs_ptr, xg_ptr, ng);
+                    (
+                        std::slice::from_raw_parts(xq_ptr, self.in_dim),
+                        std::slice::from_raw_parts(xs_ptr, ng),
+                        std::slice::from_raw_parts(xg_ptr, ng),
+                    )
+                };
                 pool::parallel_chunks_mut(out, 4, min_rows, |r0, chunk| unsafe {
                     if has_vnni {
                         simd_x86::matvec_q8_64_avx512vnni_range(
@@ -516,6 +521,7 @@ impl QLinear {
             }
         }
 
+        let mut x_gsums = [0.0f32; 128];
         compute_group_sums(x, gs, &mut x_gsums[..ng]);
         let x_gsums = &x_gsums[..ng];
 
@@ -696,39 +702,56 @@ impl QLinear {
         #[cfg(target_arch = "aarch64")]
         if (2..8).contains(&t) && std::arch::is_aarch64_feature_detected!("dotprod") {
             let ng = in_dim / 64;
-            let mut xq_all = vec![0i8; t * in_dim];
-            let mut xs_all = vec![0.0f32; t * ng];
-            let mut xg_all = vec![0.0f32; t * ng];
-            for ti in 0..t {
-                unsafe {
-                    simd_arm::quantize_x_q8_64_neon(
-                        &x[ti * in_dim..(ti + 1) * in_dim],
-                        &mut xq_all[ti * in_dim..(ti + 1) * in_dim],
-                        &mut xs_all[ti * ng..(ti + 1) * ng],
-                        &mut xg_all[ti * ng..(ti + 1) * ng],
-                    );
-                }
+            thread_local! {
+                static Q8_SCRATCH: std::cell::RefCell<(Vec<i8>, Vec<f32>, Vec<f32>)> =
+                    const { std::cell::RefCell::new((Vec::new(), Vec::new(), Vec::new())) };
             }
-            let out_ptr = out.as_mut_ptr() as usize;
-            let min_rows = (32768 / in_dim.max(64)).clamp(32, 128);
-            pool::parallel_for(out_dim.div_ceil(4), (min_rows / 4).max(8), |b0, b1| unsafe {
-                simd_arm::matmul_small_t_q8_64_sdot_range(
-                    &xq_all,
-                    &xs_all,
-                    &xg_all,
-                    t,
-                    in_dim,
-                    ng,
-                    packed,
-                    scales,
-                    qbiases,
-                    bias,
-                    row_start,
-                    b0 * 4,
-                    (b1 * 4).min(out_dim),
-                    out_ptr as *mut f32,
-                    out_dim,
-                );
+            Q8_SCRATCH.with(|cell| {
+                let mut sc = cell.borrow_mut();
+                let (ref mut xq_buf, ref mut xs_buf, ref mut xg_buf) = *sc;
+                if xq_buf.len() < t * in_dim {
+                    xq_buf.resize(t * in_dim, 0);
+                }
+                if xs_buf.len() < t * ng {
+                    xs_buf.resize(t * ng, 0.0);
+                }
+                if xg_buf.len() < t * ng {
+                    xg_buf.resize(t * ng, 0.0);
+                }
+                let xq_all = &mut xq_buf[..t * in_dim];
+                let xs_all = &mut xs_buf[..t * ng];
+                let xg_all = &mut xg_buf[..t * ng];
+                for ti in 0..t {
+                    unsafe {
+                        simd_arm::quantize_x_q8_64_neon(
+                            &x[ti * in_dim..(ti + 1) * in_dim],
+                            &mut xq_all[ti * in_dim..(ti + 1) * in_dim],
+                            &mut xs_all[ti * ng..(ti + 1) * ng],
+                            &mut xg_all[ti * ng..(ti + 1) * ng],
+                        );
+                    }
+                }
+                let out_ptr = out.as_mut_ptr() as usize;
+                let min_rows = (32768 / in_dim.max(64)).clamp(32, 128);
+                pool::parallel_for(out_dim.div_ceil(4), (min_rows / 4).max(8), |b0, b1| unsafe {
+                    simd_arm::matmul_small_t_q8_64_sdot_range(
+                        xq_all,
+                        xs_all,
+                        xg_all,
+                        t,
+                        in_dim,
+                        ng,
+                        packed,
+                        scales,
+                        qbiases,
+                        bias,
+                        row_start,
+                        b0 * 4,
+                        (b1 * 4).min(out_dim),
+                        out_ptr as *mut f32,
+                        out_dim,
+                    );
+                });
             });
             return true;
         }
@@ -736,39 +759,56 @@ impl QLinear {
         #[cfg(target_arch = "x86_64")]
         if t >= 2 && simd_x86::has_avx512_vnni() {
             let ng = in_dim / 64;
-            let mut xq_all = vec![0i8; t * in_dim];
-            let mut xs_all = vec![0.0f32; t * ng];
-            let mut xg_all = vec![0.0f32; t * ng];
-            for ti in 0..t {
-                unsafe {
-                    simd_x86::quantize_x_q8_64_avx2(
-                        &x[ti * in_dim..(ti + 1) * in_dim],
-                        &mut xq_all[ti * in_dim..(ti + 1) * in_dim],
-                        &mut xs_all[ti * ng..(ti + 1) * ng],
-                        &mut xg_all[ti * ng..(ti + 1) * ng],
-                    );
-                }
+            thread_local! {
+                static Q8_SCRATCH: std::cell::RefCell<(Vec<i8>, Vec<f32>, Vec<f32>)> =
+                    const { std::cell::RefCell::new((Vec::new(), Vec::new(), Vec::new())) };
             }
-            let out_ptr = out.as_mut_ptr() as usize;
-            let min_rows = (32768 / in_dim.max(64)).clamp(32, 128);
-            pool::parallel_for(out_dim.div_ceil(4), (min_rows / 4).max(4), |b0, b1| unsafe {
-                simd_x86::matmul_q8_64_avx512vnni_range(
-                    &xq_all,
-                    &xs_all,
-                    &xg_all,
-                    t,
-                    in_dim,
-                    ng,
-                    packed,
-                    scales,
-                    qbiases,
-                    bias,
-                    row_start,
-                    b0 * 4,
-                    (b1 * 4).min(out_dim),
-                    out_ptr as *mut f32,
-                    out_dim,
-                );
+            Q8_SCRATCH.with(|cell| {
+                let mut sc = cell.borrow_mut();
+                let (ref mut xq_buf, ref mut xs_buf, ref mut xg_buf) = *sc;
+                if xq_buf.len() < t * in_dim {
+                    xq_buf.resize(t * in_dim, 0);
+                }
+                if xs_buf.len() < t * ng {
+                    xs_buf.resize(t * ng, 0.0);
+                }
+                if xg_buf.len() < t * ng {
+                    xg_buf.resize(t * ng, 0.0);
+                }
+                let xq_all = &mut xq_buf[..t * in_dim];
+                let xs_all = &mut xs_buf[..t * ng];
+                let xg_all = &mut xg_buf[..t * ng];
+                for ti in 0..t {
+                    unsafe {
+                        simd_x86::quantize_x_q8_64_avx2(
+                            &x[ti * in_dim..(ti + 1) * in_dim],
+                            &mut xq_all[ti * in_dim..(ti + 1) * in_dim],
+                            &mut xs_all[ti * ng..(ti + 1) * ng],
+                            &mut xg_all[ti * ng..(ti + 1) * ng],
+                        );
+                    }
+                }
+                let out_ptr = out.as_mut_ptr() as usize;
+                let min_rows = (32768 / in_dim.max(64)).clamp(32, 128);
+                pool::parallel_for(out_dim.div_ceil(4), (min_rows / 4).max(4), |b0, b1| unsafe {
+                    simd_x86::matmul_q8_64_avx512vnni_range(
+                        xq_all,
+                        xs_all,
+                        xg_all,
+                        t,
+                        in_dim,
+                        ng,
+                        packed,
+                        scales,
+                        qbiases,
+                        bias,
+                        row_start,
+                        b0 * 4,
+                        (b1 * 4).min(out_dim),
+                        out_ptr as *mut f32,
+                        out_dim,
+                    );
+                });
             });
             return true;
         }
@@ -1690,6 +1730,7 @@ pub fn gelu_exact(x: f32) -> f32 {
 
 /// High-accuracy Abramowitz & Stegun 7.1.26 erf(x) (max error < 1.5e-7).
 #[inline]
+#[allow(clippy::excessive_precision)]
 fn erf_approx(x: f32) -> f32 {
     let sign = if x < 0.0 { -1.0 } else { 1.0 };
     let ax = x.abs();
@@ -1998,7 +2039,7 @@ mod tests {
         let lin_f32 = QLinear::from_dense(in_dim, out_dim, w_f32.clone(), Some(b_f32.clone()));
 
         // Q8_64
-        let lin_q8 = QLinear::from_dense_as_q8(in_dim, out_dim, &w_f32, Some(b_f32.clone()));
+        let lin_q8 = QLinear::from_dense_as_q8(in_dim, out_dim, &w_f32, Some(b_f32));
         let mut w_q8_ref = vec![0.0f32; out_dim * in_dim];
         if let LinearWeights::Q8 { packed, scales, qbiases, .. } = &lin_q8.weights {
             let ng = in_dim / 64;

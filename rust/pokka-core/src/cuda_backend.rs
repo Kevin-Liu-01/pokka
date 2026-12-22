@@ -12,6 +12,7 @@ pub(crate) use mimi::MimiCudaEncoder;
 mod transformer;
 mod vocos;
 
+use crate::gpu_common;
 use crate::{cuda_launch, model::SimpleRng, GenParams, GenStats, PokkaModel};
 use driver::{CudaEvent, CudaGraphExec, CudaStream, DeviceBuffer, PinnedBuffer};
 use kernels::Kernels;
@@ -104,52 +105,11 @@ pub struct CudaEngine {
 }
 
 impl CudaEngine {
-    fn validate(model: &PokkaModel, capacity: usize) -> Result<(), String> {
-        let a = &model.config.arch;
-        let d = a.d_model;
-        let cond = a.cond_dim();
-        let rotary = a.rope_dims();
-        let z_ok = match &model.z_proj {
-            Some(l) => l.in_dim == d && l.out_dim == cond,
-            None => cond == d,
-        };
-        if !(32..=4096).contains(&capacity)
-            || !matches!(d, 640 | 1024)
-            || a.num_heads != d / 64
-            || a.dim_feedforward != 3 * d
-            || !a.prefix_lm
-            || !a.four_norm
-            || a.ldim() != 32
-            || a.num_kv_heads == 0
-            || !a.num_heads.is_multiple_of(a.num_kv_heads)
-            || cond == 0
-            || !cond.is_multiple_of(64)
-            || rotary > 64
-            || !rotary.is_multiple_of(2)
-            || a.flow_dim != 768
-            || model.transformer.layers.is_empty()
-            || model.emb_std.len() != 32
-            || model.emb_mean.len() != 32
-            || model.bos_emb.len() != 32
-            || model.flow_net.t_const.len() != 768
-            || model.out_norm.len() != d
-            || model.bos_before_voice.len() != d
-            || model.embed_rows == 0
-            || model.embed_weight.len() != model.embed_rows * d
-            || (model.input_linear.in_dim, model.input_linear.out_dim) != (32, d)
-            || (model.speaker_proj.in_dim, model.speaker_proj.out_dim) != (32, d)
-            || !z_ok
-        {
-            return Err("unsupported CUDA model or cache size".into());
-        }
-        Ok(())
-    }
-
     fn init_shared(
         model: &PokkaModel,
         capacity: usize,
     ) -> Result<(Kernels, EngineResources, flow::Flow, vocos::Vocos), String> {
-        Self::validate(model, capacity)?;
+        gpu_common::validate_model(model, capacity, "CUDA")?;
         let g = Kernels::new()?;
         let res = EngineResources::new(&g, capacity)?;
         let flow = flow::Flow::new(&g, model)?;
@@ -278,14 +238,7 @@ impl CudaEngine {
             return Ok(());
         }
         let dst = self.res.noise_host.as_mut_slice();
-        for i in range.clone() {
-            let row = &mut dst[i * 32..(i + 1) * 32];
-            if let Some(v) = noise_override.and_then(|x| x.get(i * 32..i * 32 + 32)) {
-                row.copy_from_slice(v);
-            } else {
-                rng.fill_normal(row, std_dev);
-            }
-        }
+        gpu_common::fill_noise_range(dst, range.clone(), rng, std_dev, noise_override);
         let elem_range = (range.start * 32)..(range.end * 32);
         self.res.noise_dev.copy_from_host_offset_async(
             elem_range.start * 4,
@@ -416,12 +369,7 @@ impl CudaEngine {
         let std_dev = params.temp.max(0.).sqrt();
         let first_end = 3.min(limit);
         self.upload_noise_range(0..first_end, &mut rng, std_dev, noise_override)?;
-        for (o, &v) in self.res.prev_host.as_mut_slice()[..32]
-            .iter_mut()
-            .zip(&self.bos_emb)
-        {
-            *o = half::f16::from_f32(v).to_bits();
-        }
+        gpu_common::f32_to_f16_bits(&self.bos_emb, &mut self.res.prev_host.as_mut_slice()[..32]);
         self.res
             .prev_dev
             .copy_from_host_async(self.res.prev_host.as_bytes(32), &self.res.decode_stream)?;
@@ -447,16 +395,12 @@ impl CudaEngine {
             )?;
 
             let n_steps = batch.end - batch.start;
-            for (i, &score) in self.res.outputs[batch.index].eos_host.as_slice()[..n_steps]
-                .iter()
-                .enumerate()
-            {
-                let step = batch.start + i;
-                if step >= params.min_steps_before_eos && score > params.eos_threshold {
-                    limit = limit.min(step.saturating_add(params.steps_after_eos.max(1)));
-                    break;
-                }
-            }
+            gpu_common::update_eos_limit(
+                &self.res.outputs[batch.index].eos_host.as_slice()[..n_steps],
+                batch.start,
+                params,
+                &mut limit,
+            );
 
             let cur_chunk = if !speech_started && batch.end < max_onset_step {
                 1
