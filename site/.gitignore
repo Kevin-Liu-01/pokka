@@ -3,4 +3,5 @@ dist/
 .tanstack/
 public/*
 !public/demo/
+!public/og.jpg
 public/demo/pkg/

@@ -1,3 +1,4 @@
+import { pageMeta } from "../meta";
 import { createFileRoute } from "@tanstack/solid-router";
 import styles from "../benchmarks.css?url";
 import { LanguageRows, Languages } from "../benchmarks/Languages";
@@ -14,14 +15,11 @@ import {
 export const Route = createFileRoute("/benchmarks")({
   component: Benchmarks,
   head: () => ({
-    meta: [
-      { title: "Benchmarks · Pokka" },
-      {
-        name: "description",
-        content:
-          "Pokka’s accuracy in 24 languages, with samples in all 25, plus speed, latency and English quality against seven other local speech models.",
-      },
-    ],
+    meta: pageMeta(
+      "/benchmarks",
+      "Benchmarks · Pokka",
+      "Pokka’s accuracy in 24 languages, with samples in all 25, plus speed, latency and English quality against seven other local speech models.",
+    ),
     links: [{ rel: "stylesheet", href: styles, precedence: "page" }],
   }),
 });

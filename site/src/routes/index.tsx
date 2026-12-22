@@ -1,3 +1,4 @@
+import { pageMeta } from "../meta";
 import { Sponsor } from "../components/Sponsor";
 import { createFileRoute } from "@tanstack/solid-router";
 import { Link } from "@bgub/fig-tanstack-router";
@@ -6,14 +7,11 @@ import { bindPlayer, samplerHTML } from "../player.js";
 export const Route = createFileRoute("/")({
   component: ListeningRoom,
   head: () => ({
-    meta: [
-      { title: "Pokka — Local text to speech in 25 languages" },
-      {
-        name: "description",
-        content:
-          "Stream speech in 25 languages on your device. Clone a voice from five seconds of audio or choose from 40 studio voices. Hear Pokka, Pokka Mini and Kokoro-82M side by side.",
-      },
-    ],
+    meta: pageMeta(
+      "/",
+      "Pokka — Local text to speech in 25 languages",
+      "Stream speech in 25 languages on your device. Clone a voice from five seconds of audio or choose from 40 studio voices. Hear Pokka, Pokka Mini and Kokoro-82M side by side.",
+    ),
   }),
 });
 // Keep this a string. JSX collapses the line breaks in literal text.

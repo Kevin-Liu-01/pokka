@@ -1,3 +1,4 @@
+import { pageMeta } from "../meta";
 import { useCallback, useStableEvent, useState } from "@bgub/fig";
 import { on } from "@bgub/fig-dom";
 import { Select } from "../components/Select";
@@ -9,14 +10,11 @@ import styles from "../demo.css?url";
 export const Route = createFileRoute("/demo")({
   component: Demo,
   head: () => ({
-    meta: [
-      { title: "Live Browser Demo — Pokka Mini 1.0 (WebGPU + WASM)" },
-      {
-        name: "description",
-        content:
-          "Try Pokka Mini 1.0 directly in your browser. 100% on-device multilingual text to speech powered by pure Rust WebGPU and WebAssembly SIMD128 — zero servers, works on desktop and mobile.",
-      },
-    ],
+    meta: pageMeta(
+      "/demo",
+      "Live Browser Demo — Pokka Mini 1.0 (WebGPU + WASM)",
+      "Try Pokka Mini 1.0 directly in your browser. 100% on-device multilingual text to speech powered by pure Rust WebGPU and WebAssembly SIMD128 — zero servers, works on desktop and mobile.",
+    ),
     links: [{ rel: "stylesheet", href: styles, precedence: "page" }],
   }),
 });
