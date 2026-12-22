@@ -2,6 +2,22 @@
 
 **Pokka 1.0** was trained from scratch on a 25-language corpus of pre-encoded 32-dim continuous Kyutai Mimi latents (`pokka-dataset-v52-globe`) with five data-quality controls using `4× NVIDIA H100 / H200 / B200` nodes at BYU Research Computing.
 
+## Setup (Training & Voice Optimization)
+
+Inference (`pip install pokka-tts`) uses the self-contained Rust runtime and needs neither PyTorch nor `pocket-tts`.
+
+Training, distillation, Vocos training, and soft-prompt voice optimization (`post-training/optimize_voice.py`) use Pokka's fork of Kyutai's `pocket-tts` ([`bgub/pocket-tts`](https://github.com/bgub/pocket-tts), default branch `pokka`), which adds Full RoPE, 4-norm sandwich blocks, Prefix-LM attention (`_build_prefix_lm_dense_mask` / `make_prefix_lm_block_mask`), Native Mini support, and v5.2 training controls:
+
+```bash
+git clone https://github.com/bgub/pokka.git
+cd pokka
+git clone https://github.com/bgub/pocket-tts.git external/pocket-tts
+pip install -e external/pocket-tts
+pip install -e ".[train]"   # or `pip install pokka-tts torch sphn` to skip building Rust from source
+```
+
+Installing `external/pocket-tts` in editable mode (`-e`) puts both `pocket_tts` and its `training` package on `sys.path` (`pokka`'s top-level `training/` directory intentionally omits `__init__.py` so it does not shadow `external/pocket-tts/training`).
+
 ## Data-Quality Controls (`pokka/data/data_controls_v52.py`)
 1. **Quiet-reference blocklist & silence-crop retry masks** (`reference_blocklist`, `reference_masks`): filters dead/near-silent voice references before batching.
 2. **Per-language source rebalancing + single-speaker share caps** (`lang_source_weights`, `lang_source_max_share`): downweights noisy web corpora (`pl/yodas3`, `th/gigaspeech2`) and upweights clean studio/FLEURS-R/GLOBE-v2 data while bounding any single speaker's share.
