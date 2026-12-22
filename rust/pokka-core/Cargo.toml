@@ -1,9 +1,9 @@
 [package]
 name = "pokka-core"
-version = "1.0.3"
+version = "1.0.4"
 edition = "2021"
 license = "Apache-2.0"
-description = "Portable pure-Rust CPU (NEON/AVX2/WASM-SIMD128), Metal, and WebGPU inference engine for Pokka 1.0 TTS"
+description = "Portable pure-Rust CPU (NEON/AVX2/WASM-SIMD128), CUDA, Metal, and WebGPU inference engine for Pokka 1.0 TTS"
 
 [features]
 default = ["parallel"]
