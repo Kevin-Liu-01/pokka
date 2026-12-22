@@ -1,5 +1,6 @@
 import { createRootRouteWithContext, HeadContent, Link, Outlet } from "@bgub/fig-tanstack-router";
 import { StartScripts, type StartDataContext } from "@bgub/fig-tanstack-start";
+import { SiteFooter } from "../components/Sponsor";
 import styles from "../styles.css?url";
 
 export const Route = createRootRouteWithContext<StartDataContext>()({
@@ -41,10 +42,12 @@ function Document() {
             <nav aria-label="Main">
               <Link to="/demo">Demo</Link>
               <Link to="/benchmarks">Benchmarks</Link>
+              <a href="https://github.com/bgub/pokka">GitHub</a>
             </nav>
           </div>
         </header>
         <Outlet />
+        <SiteFooter />
         <StartScripts />
       </body>
     </html>

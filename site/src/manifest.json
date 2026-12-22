@@ -1,0 +1,2176 @@
+{
+  "schema_version": "pokka-1.0-launch-showcase",
+  "generated_at": "2026-12-16T01:50:17.864893+00:00",
+  "device": "Apple M4 Pro (48 GB)",
+  "audio_format": {
+    "wav": {
+      "sample_rate": 24000,
+      "channels": 1,
+      "codec": "pcm_s16le"
+    },
+    "mp3": {
+      "sample_rate": 24000,
+      "channels": 1,
+      "codec": "libmp3lame",
+      "bitrate_kbps": 128
+    }
+  },
+  "models": {
+    "pokka_421m": {
+      "display_name": "Pokka 1.0 (421M Q8, Rust Metal)",
+      "params_m": 421,
+      "bundle_size_mb": 497.2,
+      "languages": 25,
+      "voices": 40,
+      "vocoder": "Pokka Vocos Q8",
+      "quantization": "Q8 (group_size=64), pre-fused Q8_64 flow_net"
+    },
+    "pokka_mini_12l": {
+      "display_name": "Pokka Mini 1.0 (91M Native Q8, Rust Metal)",
+      "params_m": 91,
+      "bundle_size_mb": 162.0,
+      "languages": 15,
+      "voices": 30,
+      "vocoder": "Pokka Vocos Q8",
+      "quantization": "Q8 (group_size=64), pre-fused Q8_64 flow_net"
+    },
+    "kokoro_82m": {
+      "display_name": "Kokoro-82M (MLX, FP32 weights)",
+      "params_m": 82,
+      "repo_id": "mlx-community/Kokoro-82M-bf16",
+      "note": "Baseline comparison model (fixed voices, no zero-shot voice cloning)"
+    }
+  },
+  "qa_gate": {
+    "asr_model": "mlx-community/whisper-large-v3-turbo",
+    "mos_model": "UTMOS22-strong (tarepan/SpeechMOS:v1.2.0)",
+    "speaker_model": "microsoft/wavlm-base-plus-sv",
+    "seeds_tested": [
+      470,
+      471,
+      472
+    ]
+  },
+  "summary": {
+    "total_wav_files": 109,
+    "total_mp3_files": 109,
+    "total_wav_mb": 85.07,
+    "total_mp3_mb": 28.5,
+    "kokoro_ab": {
+      "pokka_421m": {
+        "mean_utmos": 4.379,
+        "mean_wer_pct": 0.0,
+        "mean_ttfa_ms": 44.3,
+        "mean_speed_xrt": 25.5
+      },
+      "pokka_mini_12l": {
+        "mean_utmos": 4.096,
+        "mean_wer_pct": 0.0,
+        "mean_ttfa_ms": 10.7,
+        "mean_speed_xrt": 75.7
+      },
+      "kokoro_82m": {
+        "mean_utmos": 4.398,
+        "mean_wer_pct": 0.51,
+        "mean_ttfa_ms": 516.3,
+        "mean_speed_xrt": 32.3
+      }
+    },
+    "audiobook_count": 9,
+    "languages_421m": 25,
+    "languages_mini_12l": 15
+  },
+  "kokoro_comparison": [
+    {
+      "id": "01_conv_us_female",
+      "title": "Conversational US Female",
+      "category": "Conversational",
+      "language": "en",
+      "variety": "en-US",
+      "text": "Wait, are you seriously telling me you finished the entire ridge trail before sunrise? That's honestly incredible. I barely managed to drag myself out of bed before eight, and I still needed two cups of coffee just to remember my own name.",
+      "clips": {
+        "kokoro_82m": {
+          "model": "kokoro_82m",
+          "voice": "af_heart",
+          "wav": "kokoro-ab/01_conv_us_female_kokoro_82m.wav",
+          "mp3": "kokoro-ab/01_conv_us_female_kokoro_82m.mp3",
+          "duration_s": 15.0,
+          "ttfa_ms": 412.8,
+          "speed_xrt": 35.14,
+          "utmos": 4.535,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "Wait, are you seriously telling me you finished the entire ridge trail before sunrise? That's honestly incredible. I barely managed to drag myself out of bed before eight, and I still needed two cups of coffee just to remember my own name."
+        },
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "en-us-f2",
+          "seed": 470,
+          "wav": "kokoro-ab/01_conv_us_female_pokka_421m.wav",
+          "mp3": "kokoro-ab/01_conv_us_female_pokka_421m.mp3",
+          "duration_s": 13.76,
+          "ttfa_ms": 35.4,
+          "speed_xrt": 24.49,
+          "utmos": 4.448,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "Wait, are you seriously telling me you finished the entire ridge trail before sunrise? That's honestly incredible. I barely managed to drag myself out of bed before eight, and I still needed two cups of coffee just to remember my own name."
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "en-us-f2",
+          "seed": 472,
+          "wav": "kokoro-ab/01_conv_us_female_pokka_mini_12l.wav",
+          "mp3": "kokoro-ab/01_conv_us_female_pokka_mini_12l.mp3",
+          "duration_s": 13.33,
+          "ttfa_ms": 8.8,
+          "speed_xrt": 76.93,
+          "utmos": 4.142,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "Wait, are you seriously telling me you finished the entire ridge trail before sunrise? That's honestly incredible. I barely managed to drag myself out of bed before eight, and I still needed two cups of coffee just to remember my own name."
+        }
+      }
+    },
+    {
+      "id": "02_narr_us_male",
+      "title": "Warm US Male Narration",
+      "category": "Narration",
+      "language": "en",
+      "variety": "en-US",
+      "text": "The morning sunlight spilled across the wooden floorboards as I unlatched the window. Outside, a cool autumn breeze moved quietly through the pines, carrying the distant hum of the harbor and the crisp scent of damp earth.",
+      "clips": {
+        "kokoro_82m": {
+          "model": "kokoro_82m",
+          "voice": "am_michael",
+          "wav": "kokoro-ab/02_narr_us_male_kokoro_82m.wav",
+          "mp3": "kokoro-ab/02_narr_us_male_kokoro_82m.mp3",
+          "duration_s": 14.675,
+          "ttfa_ms": 394.5,
+          "speed_xrt": 35.71,
+          "utmos": 4.428,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "The morning sunlight spilled across the wooden floorboards as I unlatched the window. Outside, a cool autumn breeze moved quietly through the pines, carrying the distant hum of the harbor and the crisp scent of damp earth."
+        },
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "en-us-m",
+          "seed": 470,
+          "wav": "kokoro-ab/02_narr_us_male_pokka_421m.wav",
+          "mp3": "kokoro-ab/02_narr_us_male_pokka_421m.mp3",
+          "duration_s": 12.12,
+          "ttfa_ms": 30.8,
+          "speed_xrt": 27.43,
+          "utmos": 4.436,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "The morning sunlight spilled across the wooden floorboards as I unlatched the window. Outside, a cool autumn breeze moved quietly through the pines, carrying the distant hum of the harbor and the crisp scent of damp earth."
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "en-us-m",
+          "seed": 470,
+          "wav": "kokoro-ab/02_narr_us_male_pokka_mini_12l.wav",
+          "mp3": "kokoro-ab/02_narr_us_male_pokka_mini_12l.mp3",
+          "duration_s": 11.96,
+          "ttfa_ms": 9.3,
+          "speed_xrt": 73.93,
+          "utmos": 4.084,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "The morning sunlight spilled across the wooden floorboards as I unlatched the window. Outside, a cool autumn breeze moved quietly through the pines, carrying the distant hum of the harbor and the crisp scent of damp earth."
+        }
+      }
+    },
+    {
+      "id": "03_crisp_uk_male",
+      "title": "Crisp UK Male",
+      "category": "British Male",
+      "language": "en",
+      "variety": "en-GB",
+      "text": "Rather than rushing through the gallery before closing time, we paused at a quiet corner bookshop near the station to wait out the afternoon rain over a pot of Earl Grey.",
+      "clips": {
+        "kokoro_82m": {
+          "model": "kokoro_82m",
+          "voice": "bm_george",
+          "wav": "kokoro-ab/03_crisp_uk_male_kokoro_82m.wav",
+          "mp3": "kokoro-ab/03_crisp_uk_male_kokoro_82m.mp3",
+          "duration_s": 11.325,
+          "ttfa_ms": 311.9,
+          "speed_xrt": 34.52,
+          "utmos": 4.263,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "Rather than rushing through the gallery before closing time, we paused at a quiet corner bookshop near the station to wait out the afternoon rain over a pot of earl grey."
+        },
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "en-gb-m2",
+          "seed": 470,
+          "wav": "kokoro-ab/03_crisp_uk_male_pokka_421m.wav",
+          "mp3": "kokoro-ab/03_crisp_uk_male_pokka_421m.mp3",
+          "duration_s": 9.13,
+          "ttfa_ms": 46.7,
+          "speed_xrt": 24.33,
+          "utmos": 4.29,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "Rather than rushing through the gallery before closing time, we paused at a quiet corner bookshop near the station to wait out the afternoon rain over a pot of Earl Grey."
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "en-gb-m2",
+          "seed": 470,
+          "wav": "kokoro-ab/03_crisp_uk_male_pokka_mini_12l.wav",
+          "mp3": "kokoro-ab/03_crisp_uk_male_pokka_mini_12l.mp3",
+          "duration_s": 9.63,
+          "ttfa_ms": 10.7,
+          "speed_xrt": 75.46,
+          "utmos": 4.213,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "Rather than rushing through the gallery before closing time, we paused at a quiet corner bookshop near the station to wait out the afternoon rain over a pot of Earl Grey."
+        }
+      }
+    },
+    {
+      "id": "04_crisp_uk_female",
+      "title": "Crisp UK Female",
+      "category": "British Female",
+      "language": "en",
+      "variety": "en-GB",
+      "text": "If the weather clears by midday, we could take the coastal footpath past the lighthouse and stop for lunch at that little harbour café you mentioned last weekend.",
+      "clips": {
+        "kokoro_82m": {
+          "model": "kokoro_82m",
+          "voice": "bf_emma",
+          "wav": "kokoro-ab/04_crisp_uk_female_kokoro_82m.wav",
+          "mp3": "kokoro-ab/04_crisp_uk_female_kokoro_82m.mp3",
+          "duration_s": 9.875,
+          "ttfa_ms": 275.1,
+          "speed_xrt": 33.73,
+          "utmos": 4.374,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "If the weather clears by midday, we could take the coastal footpath past the lighthouse and stop for lunch at that little harbour cafe you mentioned last weekend."
+        },
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "en-gb-f",
+          "seed": 472,
+          "wav": "kokoro-ab/04_crisp_uk_female_pokka_421m.wav",
+          "mp3": "kokoro-ab/04_crisp_uk_female_pokka_421m.mp3",
+          "duration_s": 8.0,
+          "ttfa_ms": 45.0,
+          "speed_xrt": 25.76,
+          "utmos": 4.288,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "If the weather clears by midday, we could take the coastal footpath past the lighthouse and stop for lunch at that little harbour cafe you mentioned last weekend."
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "en-gb-f",
+          "seed": 472,
+          "wav": "kokoro-ab/04_crisp_uk_female_pokka_mini_12l.wav",
+          "mp3": "kokoro-ab/04_crisp_uk_female_pokka_mini_12l.mp3",
+          "duration_s": 7.96,
+          "ttfa_ms": 10.6,
+          "speed_xrt": 75.73,
+          "utmos": 3.909,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "If the weather clears by midday, we could take the coastal footpath past the lighthouse and stop for lunch at that little harbour cafe you mentioned last weekend."
+        }
+      }
+    },
+    {
+      "id": "05_tricky_norm",
+      "title": "Tricky Normalization & Pronunciations",
+      "category": "Text Normalization",
+      "language": "en",
+      "variety": "en-US",
+      "text": "At 9:00 a.m., Dr. Vance reviewed the Q3 invoice from Worcestershire: $1,482.50 for artisanal quinoa hors d'oeuvres, plus a 12.5% surcharge that neither the ophthalmologist nor the sommelier had approved.",
+      "clips": {
+        "kokoro_82m": {
+          "model": "kokoro_82m",
+          "voice": "am_michael",
+          "wav": "kokoro-ab/05_tricky_norm_kokoro_82m.wav",
+          "mp3": "kokoro-ab/05_tricky_norm_kokoro_82m.mp3",
+          "duration_s": 20.8,
+          "ttfa_ms": 595.4,
+          "speed_xrt": 33.96,
+          "utmos": 4.392,
+          "wer_pct": 3.03,
+          "cer_pct": 1.23,
+          "asr_hypothesis": "At 9.00 a.m., Dr. Vance reviewed the Q3 invoice from Worcestershire, $1,482.50 for artisanal quinoa hors d'oeuvres, plus a 12.5% surcharge that neither the ophthalmologist nor the sommelier had approved."
+        },
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "en-us-m2",
+          "seed": 471,
+          "wav": "kokoro-ab/05_tricky_norm_pokka_421m.wav",
+          "mp3": "kokoro-ab/05_tricky_norm_pokka_421m.mp3",
+          "duration_s": 14.26,
+          "ttfa_ms": 67.7,
+          "speed_xrt": 23.9,
+          "utmos": 4.377,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "At 9 a.m., Dr. Vance reviewed the Q3 invoice from Worcestershire. $1,482.50 for artisanal quinoa hors d'oeuvres, plus a 12.5% surcharge that neither the ophthalmologist nor the sommelier had approved."
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "en-us-m2",
+          "seed": 472,
+          "wav": "kokoro-ab/05_tricky_norm_pokka_mini_12l.wav",
+          "mp3": "kokoro-ab/05_tricky_norm_pokka_mini_12l.mp3",
+          "duration_s": 14.37,
+          "ttfa_ms": 15.1,
+          "speed_xrt": 75.22,
+          "utmos": 4.271,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "At 9 a.m., Dr. Vance reviewed the Q3 invoice from Worcestershire. $1,482.50 for artisanal quinoa hors d'oeuvres, plus a 12.5% surcharge that neither the ophthalmologist nor the sommelier had approved."
+        }
+      }
+    },
+    {
+      "id": "06_long_streaming",
+      "title": "Long-Form Multi-Sentence Streaming",
+      "category": "Streaming / Long-Form",
+      "language": "en",
+      "variety": "en-US",
+      "text": "For decades, studio-quality speech synthesis lived behind cloud servers, forcing developers to trade privacy and latency for naturalness. Today, a compact neural model can run completely offline on a single laptop, streaming the first words in under forty milliseconds while generating audio more than twenty times faster than real time. That changes what feels possible in everyday tools, from instant audiobook narration and language tutoring to local voice assistants that never send a single syllable over the network. Once speech becomes this fast and private, it stops feeling like a novelty and starts feeling like infrastructure.",
+      "clips": {
+        "kokoro_82m": {
+          "model": "kokoro_82m",
+          "voice": "am_michael",
+          "wav": "kokoro-ab/06_long_streaming_kokoro_82m.wav",
+          "mp3": "kokoro-ab/06_long_streaming_kokoro_82m.mp3",
+          "duration_s": 44.275,
+          "ttfa_ms": 1108.0,
+          "speed_xrt": 20.95,
+          "utmos": 4.398,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "For decades, studio-quality speech synthesis lived behind cloud servers, forcing developers to trade privacy and latency for naturalness. Today, a compact neural model can run completely offline on a single laptop, streaming the first words in under 40 milliseconds while generating audio more than 20 times faster than real time. That changes what feels possible in everyday tools, from instant audiobook narration and language tutoring to local voice assistants that never send a single syllable over the network. Once speech becomes this fast and private, it stops feeling like a novelty and starts feeling like infrastructure."
+        },
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "en-us-m",
+          "seed": 471,
+          "wav": "kokoro-ab/06_long_streaming_pokka_421m.wav",
+          "mp3": "kokoro-ab/06_long_streaming_pokka_421m.mp3",
+          "duration_s": 34.47,
+          "ttfa_ms": 40.4,
+          "speed_xrt": 26.83,
+          "utmos": 4.436,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "For decades, studio-quality speech synthesis lived behind cloud servers, forcing developers to trade privacy and latency for naturalness. Today, a compact neural model can run completely offline on a single laptop, streaming the first words in under 40 milliseconds while generating audio more than 20 times faster than real-time. That changes what feels possible in everyday tools, from instant audiobook narration and language tutoring to local voice assistants that never send a single syllable over the network. Once speech becomes this fast and private, it stops feeling like a novelty and starts feeling like infrastructure."
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "en-us-m",
+          "seed": 471,
+          "wav": "kokoro-ab/06_long_streaming_pokka_mini_12l.wav",
+          "mp3": "kokoro-ab/06_long_streaming_pokka_mini_12l.mp3",
+          "duration_s": 35.06,
+          "ttfa_ms": 9.8,
+          "speed_xrt": 77.07,
+          "utmos": 3.96,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "For decades, studio-quality speech synthesis lived behind cloud servers, forcing developers to trade privacy and latency for naturalness. Today, a compact neural model can run completely offline on a single laptop, streaming the first words in under 40 milliseconds while generating audio more than 20 times faster than real-time. That changes what feels possible in everyday tools, from instant audiobook narration and language tutoring to local voice assistants that never send a single syllable over the network. Once speech becomes this fast and private, it stops feeling like a novelty and starts feeling like infrastructure."
+        }
+      }
+    }
+  ],
+  "audiobooks": [
+    {
+      "id": "en_sherlock_holmes",
+      "clip_id": "en_sherlock_holmes__pokka_421m",
+      "title": "The Adventures of Sherlock Holmes — A Scandal in Bohemia",
+      "author": "Arthur Conan Doyle",
+      "year": 1891,
+      "source": "Project Gutenberg #1661 (Public Domain)",
+      "source_url": "https://www.gutenberg.org/ebooks/1661",
+      "language": "en",
+      "variety": "en-GB",
+      "model": "pokka_421m",
+      "voice": "en-gb-m",
+      "seed": 470,
+      "wav": "audiobooks/en_sherlock_holmes_pokka_421m.wav",
+      "mp3": "audiobooks/en_sherlock_holmes_pokka_421m.mp3",
+      "duration_s": 178.23,
+      "elapsed_s": 6.535,
+      "ttfa_ms": 33.2,
+      "speed_xrt": 27.28,
+      "num_chunks": 23,
+      "hit_cap_chunks": 0,
+      "utmos": 3.88,
+      "word_count": 555,
+      "text": "To Sherlock Holmes she is always the woman. I have seldom heard him mention her under any other name. In his eyes she eclipses and predominates the whole of her sex. It was not that he felt any emotion akin to love for Irene Adler. All emotions, and that one particularly, were abhorrent to his cold, precise but admirably balanced mind. He was, I take it, the most perfect reasoning and observing machine that the world has seen, but as a lover he would have placed himself in a false position. He never spoke of the softer passions, save with a gibe and a sneer. They were admirable things for the observer—excellent for drawing the veil from men's motives and actions. But for the trained reasoner to admit such intrusions into his own delicate and finely adjusted temperament was to introduce a distracting factor which might throw a doubt upon all his mental results. Grit in a sensitive instrument, or a crack in one of his own high-power lenses, would not be more disturbing than a strong emotion in a nature such as his. And yet there was but one woman to him, and that woman was the late Irene Adler, of dubious and questionable memory.\n\nI had seen little of Holmes lately. My marriage had drifted us away from each other. My own complete happiness, and the home-centred interests which rise up around the man who first finds himself master of his own establishment, were sufficient to absorb all my attention, while Holmes, who loathed every form of society with his whole Bohemian soul, remained in our lodgings in Baker Street, buried among his old books, and alternating from week to week between cocaine and ambition, the drowsiness of the drug, and the fierce energy of his own keen nature. He was still, as ever, deeply attracted by the study of crime, and occupied his immense faculties and extraordinary powers of observation in following out those clues, and clearing up those mysteries which had been abandoned as hopeless by the official police. From time to time I heard some vague account of his doings: of his summons to Odessa in the case of the Trepoff murder, of his clearing up of the singular tragedy of the Atkinson brothers at Trincomalee, and finally of the mission which he had accomplished so delicately and successfully for the reigning family of Holland. Beyond these signs of his activity, however, which I merely shared with all the readers of the daily press, I knew little of my former friend and companion.\n\nOne night—it was on the twentieth of March, 1888—I was returning from a journey to a patient, for I had now returned to civil practice, when my way led me through Baker Street. As I passed the well-remembered door, which must always be associated in my mind with my wooing, and with the dark incidents of the Study in Scarlet, I was seized with a keen desire to see Holmes again, and to know how he was employing his extraordinary powers. His rooms were brilliantly lit, and, even as I looked up, I saw his tall, spare figure pass twice in a dark silhouette against the blind. He was pacing the room swiftly, eagerly, with his head sunk upon his chest and his hands clasped behind him.",
+      "wer_pct": 0.53,
+      "cer_pct": 0.16,
+      "asr_hypothesis": "To Sherlock Holmes, she is always the woman. I have seldom heard him mention her under any other name. In his eyes, she eclipses and predominates the whole of her sex. It was not that he felt any emotion akin to love for Irene Adler. All emotions, and that one particularly, were abhorrent to his cold, precise but admirably balanced mind. He was, I take it, the most perfect reasoning and observing machine that the world has seen, but as a lover he would have placed himself in a false position. He never spoke of the softer passions, save with a jibe and a sneer. They were admirable things for the observer, excellent for drawing the veil from men's motives and actions. But for the trained reasoner to admit such intrusions into his own delicate and finely adjusted temperament was to introduce a distracting factor which might throw a doubt upon all his mental results. Grit in a sensitive instrument, or a crack in one of his own high power lenses would not be more disturbing than a strong emotion in a nature such as his. And yet, there was but one woman to him, and that woman was the late Irene Adler of dubious and questionable memory. I had seen little of Holmes lately. My marriage had drifted us away from each other. My own complete happiness, and the home-centered interests which rise up around the man who first finds himself master of his own establishment, were sufficient to absorb all my attention, while Holmes, who loathed every form of society with his whole bohemian soul, remained in our lodgings in Baker Street, buried among his old books and alternating from week to week between cocaine and ambition, the drowsiness of the drug and the fierce energy of his own keen nature. He was still, as ever, deeply attracted by the study of crime and occupied his immense faculties and extraordinary powers of observation in following out those clues and clearing up those mysteries which had been abandoned as hopeless by the official police. From time to time I heard some vague account of his doings, of his summons to Odessa in the case of the Trepov murder, of his clearing up of the singular tragedy of the Atkinson brothers at Trincomalee, and finally of the mission which he had accomplished so delicately and successfully for the reigning family of Holland. Beyond these signs of his activity, however, which I merely shared with all the readers of the daily press, I knew little of my former friend and companion. One night, it was on the 20th of March 1888, I was returning from a journey to a patient, for I had now returned to civil practice when my way led me through Baker Street. As I passed the well-remembered door, which must always be associated in my mind with my wooing, and with the dark incidents of the study in Scarlet, I was seized with a keen desire to see Holmes again, and to know how he was employing his extraordinary powers. His rooms were brilliantly lit and even as I looked up I saw his tall spare figure pass twice in a dark silhouette against the blind. He was pacing the room swiftly, eagerly, with his head sunk upon his chest and his hands clasped behind him."
+    },
+    {
+      "id": "en_pride_and_prejudice",
+      "clip_id": "en_pride_and_prejudice__pokka_421m",
+      "title": "Pride and Prejudice — Chapter 1",
+      "author": "Jane Austen",
+      "year": 1813,
+      "source": "Project Gutenberg #1342 (Public Domain)",
+      "source_url": "https://www.gutenberg.org/ebooks/1342",
+      "language": "en",
+      "variety": "en-GB",
+      "model": "pokka_421m",
+      "voice": "en-gb-f",
+      "seed": 470,
+      "wav": "audiobooks/en_pride_and_prejudice_pokka_421m.wav",
+      "mp3": "audiobooks/en_pride_and_prejudice_pokka_421m.mp3",
+      "duration_s": 124.65,
+      "elapsed_s": 4.648,
+      "ttfa_ms": 40.3,
+      "speed_xrt": 26.84,
+      "num_chunks": 30,
+      "hit_cap_chunks": 0,
+      "utmos": 3.901,
+      "word_count": 439,
+      "text": "It is a truth universally acknowledged, that a single man in possession of a good fortune must be in want of a wife.\n\nHowever little known the feelings or views of such a man may be on his first entering a neighbourhood, this truth is so well fixed in the minds of the surrounding families, that he is considered as the rightful property of some one or other of their daughters.\n\n\"My dear Mr. Bennet,\" said his lady to him one day, \"have you heard that Netherfield Park is let at last?\"\n\nMr. Bennet replied that he had not.\n\n\"But it is,\" returned she; \"for Mrs. Long has just been here, and she told me all about it.\"\n\nMr. Bennet made no answer.\n\n\"Do not you want to know who has taken it?\" cried his wife, impatiently.\n\n\"You want to tell me, and I have no objection to hearing it.\"\n\nThis was invitation enough.\n\n\"Why, my dear, you must know, Mrs. Long says that Netherfield is taken by a young man of large fortune from the north of England; that he came down on Monday in a chaise and four to see the place, and was so much delighted with it that he agreed with Mr. Morris immediately; that he is to take possession before Michaelmas, and some of his servants are to be in the house by the end of next week.\"\n\n\"What is his name?\"\n\n\"Bingley.\"\n\n\"Is he married or single?\"\n\n\"Oh, single, my dear, to be sure! A single man of large fortune; four or five thousand a year. What a fine thing for our girls!\"\n\n\"How so? How can it affect them?\"\n\n\"My dear Mr. Bennet,\" replied his wife, \"how can you be so tiresome? You must know that I am thinking of his marrying one of them.\"\n\n\"Is that his design in settling here?\"\n\n\"Design? Nonsense, how can you talk so! But it is very likely that he may fall in love with one of them, and therefore you must visit him as soon as he comes.\"\n\n\"I see no occasion for that. You and the girls may go—or you may send them by themselves, which perhaps will be still better; for as you are as handsome as any of them, Mr. Bingley might like you the best of the party.\"\n\n\"My dear, you flatter me. I certainly have had my share of beauty, but I do not pretend to be anything extraordinary now. When a woman has five grown-up daughters, she ought to give over thinking of her own beauty.\"\n\n\"In such cases, a woman has not often much beauty to think of.\"",
+      "wer_pct": 0.91,
+      "cer_pct": 0.23,
+      "asr_hypothesis": "It is a truth universally acknowledged that a single man in possession of a good fortune must be in want of a wife. However little known the feelings or views of such a man may be on his first entering a neighbourhood, this truth is so well fixed in the minds of the surrounding families, that he is considered as the rightful property of someone or other of their daughters. My dear Mr. Bennet, said his lady to him one day, have you heard that Netherfield Park is let at last? Mr. Bennet replied that he had not. But it is, returned she, for Mrs. Long has just been here, and she told me all about it. Mr. Bennet made no answer. Do not you want to know who has taken it? cried his wife, impatiently. You want to tell me, and I have no objection to hearing it. This was invitation enough. Why, my dear, you must know, Mrs. Long says that Netherfield is taken by a young man of large fortune from the north of England, that he came down on Monday in a chaise and four to see the place, and was so much delighted with it that he agreed with Mr. Morris immediately, that he is to take possession before Micklemas, and some of his servants are to be in the house by the end of next week. What is his name? Bingley. Is he married or single? Oh, single, my dear, to be sure. A single man of large fortune, four or five thousand a year. What a fine thing for our girls. How so? How can it affect them? My dear Mr. Bennett, replied his wife. How can you be so tiresome? You must know that I am thinking of his marrying one of them. Is that his design in settling here? Design? Nonsense, how can you talk so? But it is very likely that he may fall in love with one of them, and therefore you must visit him as soon as he comes. I see no occasion for that. You and the girls may go, or you may send them by themselves, which perhaps will be still better, for as you are as handsome as any of them, Mr. Bingley might like you the best of the party. My dear, you flatter me. I certainly have had my share of beauty, but I do not pretend to be anything extraordinary now. When a woman has five grown-up daughters, she ought to give over thinking of her own beauty. In such cases, a woman has not often much beauty to think of."
+    },
+    {
+      "id": "en_moby_dick",
+      "clip_id": "en_moby_dick__pokka_421m",
+      "title": "Moby-Dick — Chapter 1: Loomings",
+      "author": "Herman Melville",
+      "year": 1851,
+      "source": "Project Gutenberg #2701 (Public Domain)",
+      "source_url": "https://www.gutenberg.org/ebooks/2701",
+      "language": "en",
+      "variety": "en-US",
+      "model": "pokka_421m",
+      "voice": "en-us-m",
+      "seed": 470,
+      "wav": "audiobooks/en_moby_dick_pokka_421m.wav",
+      "mp3": "audiobooks/en_moby_dick_pokka_421m.mp3",
+      "duration_s": 161.44,
+      "elapsed_s": 6.205,
+      "ttfa_ms": 57.1,
+      "speed_xrt": 26.03,
+      "num_chunks": 25,
+      "hit_cap_chunks": 0,
+      "utmos": 4.1,
+      "word_count": 481,
+      "text": "Call me Ishmael. Some years ago—never mind how long precisely—having little or no money in my purse, and nothing particular to interest me on shore, I thought I would sail about a little and see the watery part of the world. It is a way I have of driving off the spleen and regulating the circulation. Whenever I find myself growing grim about the mouth; whenever it is a damp, drizzly November in my soul; whenever I find myself involuntarily pausing before coffin warehouses, and bringing up the rear of every funeral I meet; and especially whenever my hypos get such an upper hand of me, that it requires a strong moral principle to prevent me from deliberately stepping into the street, and methodically knocking people's hats off—then, I account it high time to get to sea as soon as I can. This is my substitute for pistol and ball. With a philosophical flourish Cato throws himself upon his sword; I quietly take to the ship. There is nothing surprising in this. If they but knew it, almost all men in their degree, some time or other, cherish very nearly the same feelings towards the ocean with me.\n\nThere now is your insular city of the Manhattoes, belted round by wharves as Indian isles by coral reefs—commerce surrounds it with her surf. Right and left, the streets take you waterward. Its extreme downtown is the battery, where that noble mole is washed by waves, and cooled by breezes, which a few hours previous were out of sight of land. Look at the crowds of water-gazers there.\n\nCircumambulate the city of a dreamy Sabbath afternoon. Go from Corlears Hook to Coenties Slip, and from thence, by Whitehall, northward. What do you see? Posted like silent sentinels all around the town, stand thousands upon thousands of mortal men fixed in ocean reveries. Some leaning against the spiles; some seated upon the pier-heads; some looking over the bulwarks of ships from China; some high aloft in the rigging, as if striving to get a still better seaward peep. But these are all landsmen; of week days pent up in lath and plaster—tied to counters, nailed to benches, clinched to desks. How then is this? Are the green fields gone? What do they here?\n\nBut look! Here come more crowds, pacing straight for the water, and seemingly bound for a dive. Strange! Nothing will content them but the extremest limit of the land; loitering under the shady lee of yonder warehouses will not suffice. No. They must get just as nigh the water as they possibly can without falling in. And there they stand—miles of them—leagues. Inlanders all, they come from lanes and alleys, streets and avenues—north, east, south, and west. Yet here they all unite. Tell me, does the magnetic virtue of the needles of the compasses of all those ships attract them thither?",
+      "wer_pct": 2.04,
+      "cer_pct": 0.68,
+      "asr_hypothesis": "Call me Ishmael. Some years ago, never mind how long precisely, having little or no money in my purse, and nothing particular to interest me on shore, I thought I would sail about a little, and see the watery part of the world. It is a way I have of driving off the spleen and regulating the circulation. Whenever I find myself growing grim about the mouth, whenever it is a damp, drizzly November in my soul, whenever I find myself involuntarily pausing before coffin warehouses and bringing up the rear of every funeral I meet. And especially whenever my hypos get such an upper hand of me that it requires a strong moral principle to prevent me from deliberately stepping into the street and methodically knocking people's hats off, then I account at high time to get to sea as soon as I can. This is my substitute for pistol and ball. With a philosophical flourish Cato throws himself upon his sword, I quietly take to the ship. There is nothing surprising in this. If they but knew it, almost all men in their degree, some time or other, cherish very nearly the same feelings towards the ocean with me. There now is your insular city of the Manhattos, belted round by wharves as Indian Isles by coral reefs, commerce surrounds it with her surf. Right and left, the streets take you waterward. Its extreme downtown is the Battery, where that noble mole is washed by waves and cooled by breezes, which a few hours previous were out of sight of land. Look at the crowds of water gazers there. Circumambulate the city of a dreamy Sabbath afternoon. Go from Corlears Hook to Cointy's slip, and from thence by Whitehall northward. What do you see? Posted like silent sentinels all around the town, stand thousands upon thousands of mortal men fixed in ocean reveries, some leaning against the spiles, some seated upon the pier heads, some looking over the bulwarks of ships from China, some high aloft in the rigging, as if striving to get a still better seaward peep. But these are all landsmen, of weekdays pent up in lath and plaster tied to counters, nailed to benches, clinched to desks. How then is this? Are the green fields gone? What do they hear? But look! Here come more crowds, pacing straight for the water and seemingly bound for a dive. Nothing will content them but the extremist limit of the land. loitering under the shady lee of yonder warehouses will not suffice. No, they must get just as nigh the water as they possibly can without falling in. And there they stand, miles of them, leagues. In landers all, they come from lanes and alleys, streets and avenues, north, east, south and west. Yet here they all unite. Tell me, does the magnetic virtue of the needles of the compasses of all those ships attract them thither?"
+    },
+    {
+      "id": "en_moby_dick_opening",
+      "clip_id": "en_moby_dick_opening__pokka_421m",
+      "title": "Moby-Dick — Opening Paragraph (Flagship vs. Mini A/B)",
+      "author": "Herman Melville",
+      "year": 1851,
+      "source": "Project Gutenberg #2701 (Public Domain)",
+      "source_url": "https://www.gutenberg.org/ebooks/2701",
+      "language": "en",
+      "variety": "en-US",
+      "model": "pokka_421m",
+      "voice": "en-us-m",
+      "seed": 470,
+      "wav": "audiobooks/en_moby_dick_opening_pokka_421m.wav",
+      "mp3": "audiobooks/en_moby_dick_opening_pokka_421m.mp3",
+      "duration_s": 62.45,
+      "elapsed_s": 2.419,
+      "ttfa_ms": 56.7,
+      "speed_xrt": 25.83,
+      "num_chunks": 8,
+      "hit_cap_chunks": 0,
+      "utmos": 4.241,
+      "word_count": 198,
+      "text": "Call me Ishmael. Some years ago—never mind how long precisely—having little or no money in my purse, and nothing particular to interest me on shore, I thought I would sail about a little and see the watery part of the world. It is a way I have of driving off the spleen and regulating the circulation. Whenever I find myself growing grim about the mouth; whenever it is a damp, drizzly November in my soul; whenever I find myself involuntarily pausing before coffin warehouses, and bringing up the rear of every funeral I meet; and especially whenever my hypos get such an upper hand of me, that it requires a strong moral principle to prevent me from deliberately stepping into the street, and methodically knocking people's hats off—then, I account it high time to get to sea as soon as I can. This is my substitute for pistol and ball. With a philosophical flourish Cato throws himself upon his sword; I quietly take to the ship. There is nothing surprising in this. If they but knew it, almost all men in their degree, some time or other, cherish very nearly the same feelings towards the ocean with me.",
+      "wer_pct": 0.5,
+      "cer_pct": 0.11,
+      "asr_hypothesis": "Call me Ishmael. Some years ago, never mind how long precisely, having little or no money in my purse, and nothing particular to interest me on shore, I thought I would sail about a little, and see the watery part of the world. It is a way I have of driving off the spleen and regulating the circulation. Whenever I find myself growing grim about the mouth, whenever it is a damp, drizzly November in my soul, whenever I find myself involuntarily pausing before coffin warehouses and bringing up the rear of every funeral I meet. And especially whenever my hypos get such an upper hand of me that it requires a strong moral principle to prevent me from deliberately stepping into the street and methodically knocking people's hats off, then I account at high time to get to sea as soon as I can. This is my substitute for pistol and ball. With a philosophical flourish Cato throws himself upon his sword, I quietly take to the ship. There is nothing surprising in this. If they but knew it, almost all men in their degree, some time or other, cherish very nearly the same feelings towards the ocean with me."
+    },
+    {
+      "id": "en_moby_dick_opening",
+      "clip_id": "en_moby_dick_opening__pokka_mini_12l",
+      "title": "Moby-Dick — Opening Paragraph (Flagship vs. Mini A/B)",
+      "author": "Herman Melville",
+      "year": 1851,
+      "source": "Project Gutenberg #2701 (Public Domain)",
+      "source_url": "https://www.gutenberg.org/ebooks/2701",
+      "language": "en",
+      "variety": "en-US",
+      "model": "pokka_mini_12l",
+      "voice": "en-us-m",
+      "seed": 470,
+      "wav": "audiobooks/en_moby_dick_opening_pokka_mini_12l.wav",
+      "mp3": "audiobooks/en_moby_dick_opening_pokka_mini_12l.mp3",
+      "duration_s": 63.18,
+      "elapsed_s": 0.829,
+      "ttfa_ms": 12.9,
+      "speed_xrt": 76.37,
+      "num_chunks": 8,
+      "hit_cap_chunks": 0,
+      "utmos": 3.57,
+      "word_count": 198,
+      "text": "Call me Ishmael. Some years ago—never mind how long precisely—having little or no money in my purse, and nothing particular to interest me on shore, I thought I would sail about a little and see the watery part of the world. It is a way I have of driving off the spleen and regulating the circulation. Whenever I find myself growing grim about the mouth; whenever it is a damp, drizzly November in my soul; whenever I find myself involuntarily pausing before coffin warehouses, and bringing up the rear of every funeral I meet; and especially whenever my hypos get such an upper hand of me, that it requires a strong moral principle to prevent me from deliberately stepping into the street, and methodically knocking people's hats off—then, I account it high time to get to sea as soon as I can. This is my substitute for pistol and ball. With a philosophical flourish Cato throws himself upon his sword; I quietly take to the ship. There is nothing surprising in this. If they but knew it, almost all men in their degree, some time or other, cherish very nearly the same feelings towards the ocean with me.",
+      "wer_pct": 0.0,
+      "cer_pct": 0.0,
+      "asr_hypothesis": "Call me Ishmael. Some years ago, never mind how long precisely, having little or no money in my purse, and nothing particular to interest me on shore, I thought I would sail about a little and see the watery part of the world. It is a way I have of driving off the spleen and regulating the circulation. Whenever I find myself growing grim about the mouth, whenever it is a damp, drizzly November in my soul, whenever I find myself involuntarily pausing before coffin warehouses and bringing up the rear of every funeral I meet. And especially whenever my hypos get such an upper hand of me that it requires a strong moral principle to prevent me from deliberately stepping into the street and methodically knocking people's hats off. Then, I account it high time to get to sea as soon as I can. This is my substitute for pistol and ball. With a philosophical flourish Cato throws himself upon his sword. I quietly take to the ship. There is nothing surprising in this. If they but knew it, almost all men in their degree, some time or other, cherish very nearly the same feelings towards the ocean with me."
+    },
+    {
+      "id": "fr_les_miserables",
+      "clip_id": "fr_les_miserables__pokka_421m",
+      "title": "Les Misérables — Tome I, Livre I, Chapitre I",
+      "author": "Victor Hugo",
+      "year": 1862,
+      "source": "Project Gutenberg #17489 (Public Domain)",
+      "source_url": "https://www.gutenberg.org/ebooks/17489",
+      "language": "fr",
+      "variety": null,
+      "model": "pokka_421m",
+      "voice": "fr",
+      "seed": 470,
+      "wav": "audiobooks/fr_les_miserables_pokka_421m.wav",
+      "mp3": "audiobooks/fr_les_miserables_pokka_421m.mp3",
+      "duration_s": 69.36,
+      "elapsed_s": 2.609,
+      "ttfa_ms": 30.6,
+      "speed_xrt": 26.6,
+      "num_chunks": 10,
+      "hit_cap_chunks": 0,
+      "utmos": 2.895,
+      "word_count": 219,
+      "text": "En 1815, M. Charles-François-Bienvenu Myriel était évêque de Digne. C'était un vieillard d'environ soixante-quinze ans ; il occupait le siège de Digne depuis 1806.\n\nQuoique ce détail ne touche en aucune manière au fond même de ce que nous avons à raconter, il n'est peut-être pas inutile, ne fût-ce que pour être exact en tout, d'indiquer ici les bruits et les propos qui avaient couru sur son compte au moment où il était arrivé dans le diocèse. Vrai ou faux, ce qu'on dit des hommes tient souvent autant de place dans leur vie et surtout dans leur destinée que ce qu'ils font. M. Myriel était fils d'un conseiller au parlement d'Aix ; noblesse de robe. On contait de lui que son père, le réservant pour hériter de sa charge, l'avait marié de fort bonne heure, à dix-huit ou vingt ans, suivant un usage assez répandu dans les familles parlementaires. Charles Myriel, nonobstant ce mariage, avait, disait-on, beaucoup fait parler de lui. Il était bien fait de sa personne, quoique d'assez petite taille, élégant, gracieux, spirituel ; toute la première partie de sa vie avait été donnée au monde et aux galanteries. La révolution survint, les événements se précipitèrent, les familles parlementaires décimées, chassées, traquées, se dispersèrent. M. Charles Myriel, dès les premiers jours de la révolution, émigra en Italie.",
+      "wer_pct": 5.38,
+      "cer_pct": 3.4,
+      "asr_hypothesis": "En 1815, M. Charles-François Bienvenu Myriel était évêque de Dignes. C'était un vieillard d'environ 75 ans. Il occupait le siège de Dignes depuis 1806. Quoique ce détail ne touche en aucune manière au fond même de ce que nous avons à raconter, il n'est peut-être pas inutile, ne fût-ce que pour être exact en tout, d'indiquer ici les bruits et les propos qui avaient couru sur son compte au moment où il était arrivé dans le diocèse. Vrai ou faux, ce qu'on dit des hommes tient souvent autant de place dans leur vie et surtout dans leur destinée que ce qu'ils font. M. Myriel était fils d'un conseiller au Parlement d'Aix, noblesse de robe. On comptait de lui que son père, le réservant pour hériter de sa charge, l'avait marié de fort bonheur, à 18 ou 20 ans, suivant un usage assez répandu dans les familles parlementaires. Charles Myriel, nonobstant ce mariage, avait, disait-on, beaucoup fait parler de lui. Il était bien fait de sa personne, quoique d'assez petite taille, élégant, gracieux, spirituel. Toute la première partie de sa vie avait été donnée au monde et aux galanteries. La révolution survint, les événements se précipitèrent, les familles parlementaires décimées, chassées, craquées, se dispersèrent. M. Charles Niriel, dès les premiers jours de la révolution, émigra en Italie."
+    },
+    {
+      "id": "de_die_verwandlung",
+      "clip_id": "de_die_verwandlung__pokka_421m",
+      "title": "Die Verwandlung — Kapitel I",
+      "author": "Franz Kafka",
+      "year": 1915,
+      "source": "Project Gutenberg #22367 (Public Domain)",
+      "source_url": "https://www.gutenberg.org/ebooks/22367",
+      "language": "de",
+      "variety": null,
+      "model": "pokka_421m",
+      "voice": "de",
+      "seed": 470,
+      "wav": "audiobooks/de_die_verwandlung_pokka_421m.wav",
+      "mp3": "audiobooks/de_die_verwandlung_pokka_421m.mp3",
+      "duration_s": 74.59,
+      "elapsed_s": 2.538,
+      "ttfa_ms": 29.4,
+      "speed_xrt": 29.41,
+      "num_chunks": 7,
+      "hit_cap_chunks": 0,
+      "utmos": 3.0,
+      "word_count": 192,
+      "text": "Als Gregor Samsa eines Morgens aus unruhigen Träumen erwachte, fand er sich in seinem Bett zu einem ungeheueren Ungeziefer verwandelt. Er lag auf seinem panzerartig harten Rücken und sah, wenn er den Kopf ein wenig hob, seinen gewölbten, braunen, von bogenförmigen Versteifungen geteilten Bauch, auf dessen Höhe sich die Bettdecke, zum gänzlichen Niedergleiten bereit, kaum noch erhalten konnte. Seine vielen, im Vergleich zu seinem sonstigen Umfang kläglich dünnen Beine flimmerten ihm hilflos vor den Augen.\n\n\"Was ist mit mir geschehen?\" dachte er. Es war kein Traum. Sein Zimmer, ein richtiges, nur etwas zu kleines Menschenzimmer, lag ruhig zwischen den vier wohlbekannten Wänden. Über dem Tisch, auf dem eine auseinandergepackte Musterkollektion von Tuchwaren ausgebreitet war — Samsa war Reisender —, hing das Bild, das er vor kurzem aus einer illustrierten Zeitschrift ausgeschnitten und in einem hübschen, vergoldeten Rahmen untergebracht hatte. Es stellte eine Dame dar, die, mit einem Pelzhut und einer Pelzboa versehen, aufrecht dasaß und einen schweren Pelzmuff, in dem ihr ganzer Unterarm verschwunden war, dem Beschauer entgegenhob.\n\nGregors Blick richtete sich dann zum Fenster, und das trübe Wetter — man hörte Regentropfen auf das Fensterblech aufschlagen — machte ihn ganz melancholisch.",
+      "wer_pct": 1.06,
+      "cer_pct": 0.19,
+      "asr_hypothesis": "Als Gregor Samsa eines Morgens aus unruhigen Träumen erwachte, fand er sich in seinem Bett zu einem ungeheuren Ungeziefer verwandelt. Er lag auf seinem panzerartig harten Rücken und sah, wenn er den Kopf ein wenig hob, seinen gewölbten, braunen, von bogenförmigen Versteifungen geteilten Bauch, auf dessen Höhe sich die Bettdecke zum gänzlichen Niedergleiten bereit, kaum noch erhalten konnte. Seine vielen, im Vergleich zu seinem sonstigen Umfang kläglich dünnen Beine, flimmerten ihm hilflos vor den Augen. Was ist mit mir geschehen, dachte er. Es war kein Traum. Sein Zimmer, ein richtiges, nur etwas zu kleines Menschenzimmer, lag ruhig zwischen den vier wohlbekannten Wänden. Über dem Tisch, auf dem eine auseinandergepackte Musterkollektion von Tuchwaren ausgebreitet war, Samsa war Reisender, hing das Bild, das er vor kurzem aus einer illustrierten Zeitschrift ausgeschnitten und in einem hübschen, vergoldeten Rahmen untergebracht hatte. Er stellte eine Dame dar, die mit einem Pelzhut und einer Pelzboa versehen aufrecht dasaß und einen schweren Pelzmuff, in dem ihr ganzer Unterarm verschwunden war, dem Beschauer entgegenhob. Gregors Blick richtete sich dann zum Fenster und das trübe Wetter, man hörte Regentropfen auf das Fensterblech aufschlagen, machte ihn ganz melancholisch."
+    },
+    {
+      "id": "es_don_quijote",
+      "clip_id": "es_don_quijote__pokka_421m",
+      "title": "Don Quijote de la Mancha — Primera parte, Capítulo I",
+      "author": "Miguel de Cervantes",
+      "year": 1605,
+      "source": "Project Gutenberg #2000 (Public Domain)",
+      "source_url": "https://www.gutenberg.org/ebooks/2000",
+      "language": "es",
+      "variety": null,
+      "model": "pokka_421m",
+      "voice": "es",
+      "seed": 470,
+      "wav": "audiobooks/es_don_quijote_pokka_421m.wav",
+      "mp3": "audiobooks/es_don_quijote_pokka_421m.mp3",
+      "duration_s": 72.41,
+      "elapsed_s": 2.55,
+      "ttfa_ms": 29.8,
+      "speed_xrt": 28.41,
+      "num_chunks": 7,
+      "hit_cap_chunks": 0,
+      "utmos": 2.54,
+      "word_count": 217,
+      "text": "En un lugar de la Mancha, de cuyo nombre no quiero acordarme, no ha mucho tiempo que vivía un hidalgo de los de lanza en astillero, adarga antigua, rocín flaco y galgo corredor. Una olla de algo más vaca que carnero, salpicón las más noches, duelos y quebrantos los sábados, lantejas los viernes, algún palomino de añadidura los domingos, consumían las tres partes de su hacienda. El resto della concluían sayo de velarte, calzas de velludo para las fiestas, con sus pantuflos de lo mesmo, y los días de entresemana se honraba con su vellorí de lo más fino. Tenía en su casa una ama que pasaba de los cuarenta, y una sobrina que no llegaba a los veinte, y un mozo de campo y plaza, que así ensillaba el rocín como tomaba la podadera. Frisaba la edad de nuestro hidalgo con los cincuenta años; era de complexión recia, seco de carnes, enjuto de rostro, gran madrugador y amigo de la caza. Quieren decir que tenía el sobrenombre de Quijada, o Quesada, que en esto hay alguna diferencia en los autores que deste caso escriben; aunque, por conjeturas verosímiles, se deja entender que se llamaba Quejana. Pero esto importa poco a nuestro cuento; basta que en la narración dél no se salga un punto de la verdad.",
+      "wer_pct": 5.99,
+      "cer_pct": 0.73,
+      "asr_hypothesis": "En un lugar de la mancha, de cuyo nombre no quiero acordarme, no ha mucho tiempo que vivía un hidalgo de los de lanza en astillero, adarga antigua, rocín flaco y galgo corredor. Una olla de algo más vaca que carnero, salpicón las más noches, duelos y quebrantos los sábados, lantejas los viernes, algún palomino de añadidura los domingos, consumían las tres partes de su hacienda. El resto de ella concluía ensayo de velarte, calzas de velludo para las fiestas, con sus pantuflos de lo mismo, y los días de entre semana se honraba con su bellorí de lo más fino. Tenía en su casa una ama que pasaba de los cuarenta, y una sobrina que no llegaba a los veinte, y un mozo de campo y plaza, que así ensillaba el rocín como tomaba la podadera. Frisaba la edad de nuestro hidalgo con los cincuenta años. Era de complexión recia, seco de carnes, enjuto de rostro, gran madrugador y amigo de la casa. Quieren decir que tenía el sobrenombre de Quijada o Quesada, que en esto hay alguna diferencia en los autores que de este caso escriben, aunque, por conjeturas verosímiles, se deja entender que se llamaba quejana. Pero esto importa poco a nuestro cuento. Basta que en la narración de él no se salga un punto de la verdad."
+    },
+    {
+      "id": "cs_krysar",
+      "clip_id": "cs_krysar__pokka_421m",
+      "title": "Krysař — Kapitola I",
+      "author": "Viktor Dyk",
+      "year": 1915,
+      "source": "Czech Wikisource / Národní knihovna ČR (Public Domain, PD-old-70)",
+      "source_url": "https://cs.wikisource.org/wiki/Krysa%C5%99/I",
+      "language": "cs",
+      "variety": null,
+      "model": "pokka_421m",
+      "voice": "cs",
+      "seed": 470,
+      "wav": "audiobooks/cs_krysar_pokka_421m.wav",
+      "mp3": "audiobooks/cs_krysar_pokka_421m.mp3",
+      "duration_s": 89.08,
+      "elapsed_s": 3.177,
+      "ttfa_ms": 24.7,
+      "speed_xrt": 28.05,
+      "num_chunks": 12,
+      "hit_cap_chunks": 0,
+      "utmos": 2.577,
+      "word_count": 173,
+      "text": "„A vaše jméno?“\n\n„Nejmenuji se; jsem nikdo. Jsem hůř než nikdo, jsem krysař.“\n\nMuž, který takto mluvil, stál se vzpřímenou hlavou před vraty domu, v nichž se do soumraku bělala ženská postava. Hleděl na ni svýma temnýma, pátravýma očima. Byl vysoký a štíhlý, štíhlejší ještě ve svém přiléhavém sametovém kabátci a v úzkých nohavicích. Jeho ruce byly drobné a jemné jako ruce paní. Neměl při sobě ani zbraně, ani hole, ač se zdálo, že přichází z daleka, po cestách, jež vždy jisty nebyly. Svíral zato něco dlouhého a ozdobného, co budilo zvědavost ženy, s kterou hovořil. Byla to píšťala cizokrajné práce, jaké dosud neviděla.\n\n„Krysař,“ zasmála se žena ve dveřích. „Přicházíte včas do Hameln. Není tu krysaře; zato krys je tu mnoho. Vysvětlete mi, krysaři, odkud se berou krysy? Nebývalo jich dříve, jak nám říkají. Je pravda,“ končila s úsměvem, „staří lidé míní, že svět je stále horší.“\n\nKrysař pokrčil rameny. „Odkud jsou, nevím. Jsou však v každém z vašich domů. Hlodají bez ustání; hlodají dole ve sklepích, hlodají tam, kde jich nevidíme.“",
+      "wer_pct": 8.09,
+      "cer_pct": 1.36,
+      "asr_hypothesis": "A vaše jméno? Nejmenuji se, jsem nikdo. Jsem hůř než nikdo, jsem krysař. Muž, který takto mluvil, stál se vzpříjmenou hlavou před vraty domu, v níž se do soumraku bělala ženská postava. Hleděl na ní svýma temnýma, pátravýma očima. Byl vysoký a štíhlý, štíhlejší ještě ve svém přiléhavém sametovém kabáci a v úzkých nohavicích. Jeho ruce byly drobné a jemné jako ruce paní. Neměl při sobě ani zbraně, ani hole. Ať se zdálo, že přichází zdaleka, po cestách jež vždy jisty nebyly. Svíral za to něco dlouhého a ozdobného, co budilo zvědavost ženy, s kterou hovořil. Byla to píšťala cizokrajné práce, jaké dosud neviděla. Krysař. Zasmála se žena ve dveřích. Přicházíte včas do Hamel. Nyní tu krysaře. Za to krys je tu mnoho. Vysvětlujete mi krysaři, odkud se berou krysy. Nebývalo jich dříve, jak nám říkají. Je pravda, končila s úsměvem, staří lidé míní, že svět je stále horší. Krysař pokrčil rameny. Odkud jsou, nevím. Jsou však v každém z vašich domů. Hlodají bez ustání. hlodají dole ve sklepích, hlodají tam, kde jich nevidíme."
+    }
+  ],
+  "languages": [
+    {
+      "lang": "en",
+      "name": "English (US)",
+      "native_name": "English",
+      "tier": "shared-15",
+      "variety": "en-US",
+      "text": "A crisp breeze drifted across the harbor as the morning ferry pulled away from the pier, leaving long silver ripples behind it.",
+      "translation": "A crisp breeze drifted across the harbor as the morning ferry pulled away from the pier, leaving long silver ripples behind it.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "en-us-m",
+          "seed": 472,
+          "wav": "languages/421m/en.wav",
+          "mp3": "languages/421m/en.mp3",
+          "duration_s": 6.29,
+          "ttfa_ms": 40.2,
+          "speed_xrt": 26.11,
+          "utmos": 4.406,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "A crisp breeze drifted across the harbor as the morning ferry pulled away from the pier, leaving long silver ripples behind it."
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "en-us-m",
+          "seed": 471,
+          "wav": "languages/mini-12l/en.wav",
+          "mp3": "languages/mini-12l/en.mp3",
+          "duration_s": 6.48,
+          "ttfa_ms": 9.5,
+          "speed_xrt": 72.83,
+          "utmos": 4.152,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "A crisp breeze drifted across the harbor as the morning ferry pulled away from the pier, leaving long silver ripples behind it."
+        }
+      }
+    },
+    {
+      "lang": "es",
+      "name": "Spanish",
+      "native_name": "Español",
+      "tier": "shared-15",
+      "variety": null,
+      "text": "El aroma del café recién molido llenaba la pequeña plaza mientras los vecinos abrían sus ventanas para saludar la mañana.",
+      "translation": "The aroma of freshly ground coffee filled the little square as neighbors opened their windows to greet the morning.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "es",
+          "seed": 471,
+          "wav": "languages/421m/es.wav",
+          "mp3": "languages/421m/es.mp3",
+          "duration_s": 6.28,
+          "ttfa_ms": 29.5,
+          "speed_xrt": 26.55,
+          "utmos": 2.889,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "El aroma del café recién molido llenaba la pequeña plaza mientras los vecinos abrían sus ventanas para saludar la mañana."
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "es-m",
+          "seed": 470,
+          "wav": "languages/mini-12l/es.wav",
+          "mp3": "languages/mini-12l/es.mp3",
+          "duration_s": 6.29,
+          "ttfa_ms": 8.1,
+          "speed_xrt": 77.03,
+          "utmos": 2.819,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "El aroma del café recién molido llenaba la pequeña plaza mientras los vecinos abrían sus ventanas para saludar la mañana."
+        }
+      }
+    },
+    {
+      "lang": "fr",
+      "name": "French",
+      "native_name": "Français",
+      "tier": "shared-15",
+      "variety": null,
+      "text": "Le soleil d'automne illuminait les quais de la Seine, tandis que les libraires ouvraient doucement leurs volets face à la rivière.",
+      "translation": "The autumn sun lit up the banks of the Seine, while the booksellers gently opened their shutters facing the river.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "fr",
+          "seed": 471,
+          "wav": "languages/421m/fr.wav",
+          "mp3": "languages/421m/fr.mp3",
+          "duration_s": 5.58,
+          "ttfa_ms": 34.8,
+          "speed_xrt": 27.34,
+          "utmos": 3.256,
+          "wer_pct": 9.52,
+          "cer_pct": 1.85,
+          "asr_hypothesis": "Le soleil d'automne illuminait les quais de la Seine, tandis que les libraires ouvraient doucement leur volet face à la rivière."
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "fr",
+          "seed": 472,
+          "wav": "languages/mini-12l/fr.wav",
+          "mp3": "languages/mini-12l/fr.mp3",
+          "duration_s": 5.55,
+          "ttfa_ms": 8.3,
+          "speed_xrt": 82.86,
+          "utmos": 2.824,
+          "wer_pct": 14.29,
+          "cer_pct": 3.7,
+          "asr_hypothesis": "Le soleil d'automne illuminait les quais de la Syne, tandis que les libraires ouvraient doucement leur volet face à la rivière."
+        }
+      }
+    },
+    {
+      "lang": "de",
+      "name": "German",
+      "native_name": "Deutsch",
+      "tier": "shared-15",
+      "variety": null,
+      "text": "Am frühen Morgen lag noch ein feiner Nebel über den Hügeln, während in der Bäckerei an der Ecke bereits der Duft von frischem Brot durch die Straße zog.",
+      "translation": "Early in the morning a fine mist still lay over the hills, while the scent of fresh bread already drifted down the street from the corner bakery.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "de",
+          "seed": 471,
+          "wav": "languages/421m/de.wav",
+          "mp3": "languages/421m/de.mp3",
+          "duration_s": 7.51,
+          "ttfa_ms": 30.2,
+          "speed_xrt": 27.96,
+          "utmos": 3.38,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "Am frühen Morgen lag noch ein feiner Nebel über den Hügeln, während in der Bäckerei an der Ecke bereits der Duft von frischem Brot durch die Straße zog."
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "de",
+          "seed": 472,
+          "wav": "languages/mini-12l/de.wav",
+          "mp3": "languages/mini-12l/de.mp3",
+          "duration_s": 7.71,
+          "ttfa_ms": 7.8,
+          "speed_xrt": 85.98,
+          "utmos": 3.358,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "Am frühen Morgen lag noch ein feiner Nebel über den Hügeln, während in der Bäckerei an der Ecke bereits der Duft von frischem Brot durch die Straße zog."
+        }
+      }
+    },
+    {
+      "lang": "it",
+      "name": "Italian",
+      "native_name": "Italiano",
+      "tier": "shared-15",
+      "variety": null,
+      "text": "Nel tardo pomeriggio la piazza si riempiva di voci allegre, mentre il profumo del pane caldo usciva dal forno dietro la fontana.",
+      "translation": "In the late afternoon the square filled with cheerful voices, while the scent of warm bread drifted from the bakery behind the fountain.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "it",
+          "seed": 471,
+          "wav": "languages/421m/it.wav",
+          "mp3": "languages/421m/it.mp3",
+          "duration_s": 8.29,
+          "ttfa_ms": 30.3,
+          "speed_xrt": 25.8,
+          "utmos": 3.767,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "Nel tardo pomeriggio la piazza si riempiva di voci allegre, mentre il profumo del pane caldo usciva dal forno dietro la fontana."
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "it",
+          "seed": 472,
+          "wav": "languages/mini-12l/it.wav",
+          "mp3": "languages/mini-12l/it.mp3",
+          "duration_s": 7.78,
+          "ttfa_ms": 7.9,
+          "speed_xrt": 81.58,
+          "utmos": 2.862,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "Nel tardo pomeriggio la piazza si riempiva di voci allegre, mentre il profumo del pane caldo usciva dal forno dietro la fontana."
+        }
+      }
+    },
+    {
+      "lang": "pt",
+      "name": "Portuguese",
+      "native_name": "Português",
+      "tier": "shared-15",
+      "variety": null,
+      "text": "A brisa do mar soprava suave pela avenida enquanto os barcos de pesca retornavam devagar para o pequeno porto da cidade.",
+      "translation": "The sea breeze blew softly down the avenue as fishing boats slowly returned to the town's little harbor.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "pt",
+          "seed": 472,
+          "wav": "languages/421m/pt.wav",
+          "mp3": "languages/421m/pt.mp3",
+          "duration_s": 7.64,
+          "ttfa_ms": 30.1,
+          "speed_xrt": 26.35,
+          "utmos": 3.562,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "A brisa do mar soprava suave pela avenida, enquanto os barcos de pesca retornavam devagar para o pequeno porto da cidade."
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "pt",
+          "seed": 472,
+          "wav": "languages/mini-12l/pt.wav",
+          "mp3": "languages/mini-12l/pt.mp3",
+          "duration_s": 6.74,
+          "ttfa_ms": 7.5,
+          "speed_xrt": 83.31,
+          "utmos": 3.47,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "A brisa do mar soprava suave pela avenida enquanto os barcos de pesca retornavam devagar para o pequeno porto da cidade."
+        }
+      }
+    },
+    {
+      "lang": "ru",
+      "name": "Russian",
+      "native_name": "Русский",
+      "tier": "shared-15",
+      "variety": null,
+      "text": "Ранним утром над тихой рекой стелился лёгкий туман, а вдали уже слышался неспешный гудок первого поезда.",
+      "translation": "Early in the morning a light mist drifted over the quiet river, and in the distance the unhurried whistle of the first train could already be heard.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "ru",
+          "seed": 470,
+          "wav": "languages/421m/ru.wav",
+          "mp3": "languages/421m/ru.mp3",
+          "duration_s": 6.02,
+          "ttfa_ms": 30.7,
+          "speed_xrt": 25.63,
+          "utmos": 3.565,
+          "wer_pct": 6.25,
+          "cer_pct": 1.15,
+          "asr_hypothesis": "Ранним утром над тихой рекой стелился легкий туман, а вдали уже слышался неспешный гудок первого поезда."
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "ru",
+          "seed": 470,
+          "wav": "languages/mini-12l/ru.wav",
+          "mp3": "languages/mini-12l/ru.mp3",
+          "duration_s": 5.95,
+          "ttfa_ms": 7.9,
+          "speed_xrt": 86.88,
+          "utmos": 3.375,
+          "wer_pct": 6.25,
+          "cer_pct": 1.15,
+          "asr_hypothesis": "Ранним утром над тихой рекой стелился легкий туман, а вдали уже слышался неспешный гудок первого поезда."
+        }
+      }
+    },
+    {
+      "lang": "ar",
+      "name": "Arabic (MSA)",
+      "native_name": "العربية",
+      "tier": "shared-15",
+      "variety": "ar-MSA",
+      "text": "في صباحٍ هادئٍ أشرقت الشمس فوق المدينة القديمة، وبدأت الأسواق تمتلئ برائحة القهوة العربية والخبز الطازج.",
+      "translation": "On a quiet morning the sun rose over the old city, and the markets began to fill with the aroma of Arabic coffee and fresh bread.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "ar",
+          "seed": 471,
+          "wav": "languages/421m/ar.wav",
+          "mp3": "languages/421m/ar.mp3",
+          "duration_s": 9.45,
+          "ttfa_ms": 29.5,
+          "speed_xrt": 29.32,
+          "utmos": 3.457,
+          "wer_pct": 12.5,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "في صباح هادئ أشرقت الشمس فوق المدينة القديمة، وبدأت الأسواق تمتلئ برائحة القهوة العربية والخبز الطازج."
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "ar",
+          "seed": 472,
+          "wav": "languages/mini-12l/ar.wav",
+          "mp3": "languages/mini-12l/ar.mp3",
+          "duration_s": 7.89,
+          "ttfa_ms": 8.1,
+          "speed_xrt": 82.41,
+          "utmos": 2.762,
+          "wer_pct": 18.75,
+          "cer_pct": 1.18,
+          "asr_hypothesis": "في صباح هادئ أشرقت الشمس فوق المدينة القديمة وبدأت الأسواق تمتلئ برائحة القهوة العربية والخبز الطازم"
+        }
+      }
+    },
+    {
+      "lang": "zh",
+      "name": "Mandarin Chinese",
+      "native_name": "中文 (普通话)",
+      "tier": "shared-15",
+      "variety": null,
+      "text": "清晨的阳光洒在安静的湖面上，微风轻轻吹过柳树，远处传来清脆的鸟鸣声。",
+      "translation": "Early morning sunlight fell across the calm lake as a gentle breeze brushed the willows and clear birdsong echoed from afar.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "zh",
+          "seed": 471,
+          "wav": "languages/421m/zh.wav",
+          "mp3": "languages/421m/zh.mp3",
+          "duration_s": 6.67,
+          "ttfa_ms": 34.9,
+          "speed_xrt": 25.9,
+          "utmos": 3.987,
+          "wer_pct": 100.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "清晨的阳光洒在安静的湖面上微风轻轻吹过柳树远处传来清脆的鸟鸣声"
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "zh",
+          "seed": 470,
+          "wav": "languages/mini-12l/zh.wav",
+          "mp3": "languages/mini-12l/zh.mp3",
+          "duration_s": 6.74,
+          "ttfa_ms": 8.4,
+          "speed_xrt": 84.41,
+          "utmos": 3.776,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "清晨的阳光洒在安静的湖面上,微风轻轻吹过柳树,远处传来清脆的鸟鸣声。"
+        }
+      }
+    },
+    {
+      "lang": "ja",
+      "name": "Japanese",
+      "native_name": "日本語",
+      "tier": "shared-15",
+      "variety": null,
+      "text": "朝の柔らかな光が静かな路地に差し込み、遠くの喫茶店から淹れたての珈琲の香りが漂ってきます。",
+      "translation": "Soft morning light poured into the quiet alley, and the aroma of freshly brewed coffee drifted from a distant café.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "ja",
+          "seed": 472,
+          "wav": "languages/421m/ja.wav",
+          "mp3": "languages/421m/ja.mp3",
+          "duration_s": 8.13,
+          "ttfa_ms": 35.3,
+          "speed_xrt": 27.72,
+          "utmos": 3.916,
+          "wer_pct": 50.0,
+          "cer_pct": 11.63,
+          "asr_hypothesis": "朝の柔らかな光が静かな路地に差し込み、遠くの喫茶店から入れたてのコーヒーの香りが漂ってきます。"
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "ja",
+          "seed": 472,
+          "wav": "languages/mini-12l/ja.wav",
+          "mp3": "languages/mini-12l/ja.mp3",
+          "duration_s": 8.25,
+          "ttfa_ms": 8.4,
+          "speed_xrt": 83.31,
+          "utmos": 3.555,
+          "wer_pct": 50.0,
+          "cer_pct": 11.63,
+          "asr_hypothesis": "朝の柔らかな光が静かな路地に差し込み、遠くの喫茶店から入れたてのコーヒーの香りが漂ってきます。"
+        }
+      }
+    },
+    {
+      "lang": "ko",
+      "name": "Korean",
+      "native_name": "한국어",
+      "tier": "shared-15",
+      "variety": null,
+      "text": "이른 아침 상쾌한 바람이 강변을 따라 불어오고, 작은 카페에서는 갓 내린 따뜻한 커피 향기가 퍼집니다.",
+      "translation": "A crisp early-morning breeze blows along the riverside, and the aroma of freshly brewed warm coffee drifts from a small café.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "ko",
+          "seed": 472,
+          "wav": "languages/421m/ko.wav",
+          "mp3": "languages/421m/ko.mp3",
+          "duration_s": 7.51,
+          "ttfa_ms": 40.8,
+          "speed_xrt": 25.12,
+          "utmos": 3.919,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "이른 아침 상쾌한 바람이 강변을 따라 불어오고 작은 카페에서는 갓 내린 따뜻한 커피 향기가 퍼집니다."
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "ko",
+          "seed": 470,
+          "wav": "languages/mini-12l/ko.wav",
+          "mp3": "languages/mini-12l/ko.mp3",
+          "duration_s": 7.59,
+          "ttfa_ms": 9.3,
+          "speed_xrt": 79.69,
+          "utmos": 3.392,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "이른 아침 상쾌한 바람이 강변을 따라 불어오고 작은 카페에서는 갓 내린 따뜻한 커피 향기가 퍼집니다."
+        }
+      }
+    },
+    {
+      "lang": "hi",
+      "name": "Hindi",
+      "native_name": "हिन्दी",
+      "tier": "shared-15",
+      "variety": null,
+      "text": "सुबह की ठंडी हवा में बगीचे के फूल धीरे-धीरे खिल रहे थे और दूर मंदिर की घंटियों की मधुर आवाज़ सुनाई दे रही थी।",
+      "translation": "In the cool morning breeze the garden flowers were slowly blooming, and the sweet chime of distant temple bells could be heard.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "hi",
+          "seed": 472,
+          "wav": "languages/421m/hi.wav",
+          "mp3": "languages/421m/hi.mp3",
+          "duration_s": 9.37,
+          "ttfa_ms": 34.2,
+          "speed_xrt": 28.54,
+          "utmos": 3.36,
+          "wer_pct": 8.0,
+          "cer_pct": 3.57,
+          "asr_hypothesis": "सुभह की ठंडी हवा में बगीचे के फूल धीरे-धीरे खिल रहे थे और दूर मंदिर की घंटियों की मधुर आवास सुनाई दे रही थी"
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "hi",
+          "seed": 470,
+          "wav": "languages/mini-12l/hi.wav",
+          "mp3": "languages/mini-12l/hi.mp3",
+          "duration_s": 8.15,
+          "ttfa_ms": 8.5,
+          "speed_xrt": 78.21,
+          "utmos": 2.857,
+          "wer_pct": 16.0,
+          "cer_pct": 5.95,
+          "asr_hypothesis": "सुभा की ठंडी हवा में बगीचे के फूल धीरे-धीरे खिर रहे थे और दूर मंदिर की घंटियों की मधुर आवाज सुनाई दे रहे थी।"
+        }
+      }
+    },
+    {
+      "lang": "cs",
+      "name": "Czech",
+      "native_name": "Čeština",
+      "tier": "shared-15",
+      "variety": null,
+      "text": "Ranní slunce pomalu rozpouštělo mlhu nad Vltavou a z nedaleké pekárny se linula vůně čerstvého chleba a kávy.",
+      "translation": "The morning sun slowly dissolved the mist over the Vltava, and the scent of fresh bread and coffee wafted from a nearby bakery.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "cs",
+          "seed": 472,
+          "wav": "languages/421m/cs.wav",
+          "mp3": "languages/421m/cs.mp3",
+          "duration_s": 7.36,
+          "ttfa_ms": 30.4,
+          "speed_xrt": 26.52,
+          "utmos": 3.499,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "Ranní slunce pomalu rozpouštělo mlhu nad Vltavou a z nedaleké pekárny se linula vůně čerstvého chleba a kávy."
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "cs",
+          "seed": 472,
+          "wav": "languages/mini-12l/cs.wav",
+          "mp3": "languages/mini-12l/cs.mp3",
+          "duration_s": 8.37,
+          "ttfa_ms": 8.2,
+          "speed_xrt": 83.47,
+          "utmos": 3.343,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "Ranní slunce pomalu rozpouštělo mlhu nad Vltavou a z nedaleké pekárny se linula vůně čerstvého chleba a kávy."
+        }
+      }
+    },
+    {
+      "lang": "uk",
+      "name": "Ukrainian",
+      "native_name": "Українська",
+      "tier": "shared-15",
+      "variety": null,
+      "text": "Ранковий туман повільно підіймався над тихою річкою, а в саду вже співали перші весняні птахи.",
+      "translation": "Morning mist rose slowly above the quiet river, while the first spring birds were already singing in the orchard.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "uk",
+          "seed": 470,
+          "wav": "languages/421m/uk.wav",
+          "mp3": "languages/421m/uk.mp3",
+          "duration_s": 6.2,
+          "ttfa_ms": 30.2,
+          "speed_xrt": 20.47,
+          "utmos": 3.554,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "Ранковий туман повільно підіймався над тихою річкою, а в саду вже співали перші весняні птахи."
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "uk",
+          "seed": 471,
+          "wav": "languages/mini-12l/uk.wav",
+          "mp3": "languages/mini-12l/uk.mp3",
+          "duration_s": 6.16,
+          "ttfa_ms": 8.2,
+          "speed_xrt": 65.84,
+          "utmos": 3.044,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "Ранковий туман повільно підіймався над тихою річкою, а в саду вже співали перші весняні птахи."
+        }
+      }
+    },
+    {
+      "lang": "fa",
+      "name": "Persian",
+      "native_name": "فارسی",
+      "tier": "shared-15",
+      "variety": null,
+      "text": "در صبحی آرام و دلپذیر، نسیم خنک از میان درختان باغ می‌وزید و بوی چای تازه در حیاط پیچیده بود.",
+      "translation": "On a calm, pleasant morning, a cool breeze blew through the garden trees and the aroma of fresh tea filled the courtyard.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "fa",
+          "seed": 471,
+          "wav": "languages/421m/fa.wav",
+          "mp3": "languages/421m/fa.mp3",
+          "duration_s": 7.3,
+          "ttfa_ms": 29.5,
+          "speed_xrt": 27.07,
+          "utmos": 3.783,
+          "wer_pct": 19.05,
+          "cer_pct": 2.82,
+          "asr_hypothesis": "در صبحی آرام و دلپذیر نسیم خونک از میان درختان باغ میوزید و بوی چای تازه در حیات پیچیده بود."
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "fa",
+          "seed": 471,
+          "wav": "languages/mini-12l/fa.wav",
+          "mp3": "languages/mini-12l/fa.mp3",
+          "duration_s": 7.19,
+          "ttfa_ms": 8.2,
+          "speed_xrt": 79.7,
+          "utmos": 3.12,
+          "wer_pct": 19.05,
+          "cer_pct": 2.82,
+          "asr_hypothesis": "در صبحی آرام و دلپذیر نسیم خونک از میان درختان باغ میوزید و بوی چای تازه در حیات پیچیده بود."
+        }
+      }
+    },
+    {
+      "lang": "tr",
+      "name": "Turkish",
+      "native_name": "Türkçe",
+      "tier": "flagship-only",
+      "variety": null,
+      "text": "Sabahın erken saatlerinde boğazdan esen serin rüzgar, sahil boyunca yürüyen insanlara taze çay ve simit kokusu getiriyordu.",
+      "translation": "In the early morning hours, a cool breeze off the Bosphorus brought the scent of fresh tea and simit to people strolling along the shore.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "tr",
+          "seed": 472,
+          "wav": "languages/421m/tr.wav",
+          "mp3": "languages/421m/tr.mp3",
+          "duration_s": 8.76,
+          "ttfa_ms": 30.0,
+          "speed_xrt": 28.63,
+          "utmos": 3.896,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "Sabahın erken saatlerinde boğazdan esen serin rüzgar, sahil boyunca yürüyen insanlara taze çay ve simit kokusu getiriyordu."
+        }
+      }
+    },
+    {
+      "lang": "id",
+      "name": "Indonesian",
+      "native_name": "Bahasa Indonesia",
+      "tier": "flagship-only",
+      "variety": null,
+      "text": "Angin pagi berembus lembut di sepanjang pantai, sementara perahu para nelayan perlahan kembali membawa hasil tangkapan segar.",
+      "translation": "The morning breeze blew gently along the beach while fishermen's boats slowly returned with their fresh catch.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "id",
+          "seed": 470,
+          "wav": "languages/421m/id.wav",
+          "mp3": "languages/421m/id.mp3",
+          "duration_s": 7.52,
+          "ttfa_ms": 29.1,
+          "speed_xrt": 26.27,
+          "utmos": 3.338,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "Angin pagi berembus lembut di sepanjang pantai, sementara perahu para nelayan perlahan kembali membawa hasil tangkapan segar."
+        }
+      }
+    },
+    {
+      "lang": "pl",
+      "name": "Polish",
+      "native_name": "Polski",
+      "tier": "flagship-only",
+      "variety": null,
+      "text": "Wczesnym rankiem nad spokojną rzeką unosiła się lekka mgła, a z pobliskiej piekarni dochodził zapach ciepłego chleba.",
+      "translation": "Early in the morning a light mist floated above the calm river, and the aroma of warm bread drifted from a nearby bakery.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "pl",
+          "seed": 470,
+          "wav": "languages/421m/pl.wav",
+          "mp3": "languages/421m/pl.mp3",
+          "duration_s": 6.48,
+          "ttfa_ms": 30.5,
+          "speed_xrt": 24.26,
+          "utmos": 3.972,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "Wczesnym rankiem nad spokojną rzeką unosiła się lekka mgła, a z pobliskiej piekarni dochodził zapach ciepłego chleba."
+        }
+      }
+    },
+    {
+      "lang": "nl",
+      "name": "Dutch",
+      "native_name": "Nederlands",
+      "tier": "flagship-only",
+      "variety": null,
+      "text": "In de vroege ochtend weerkaatste het zachte zonlicht in de stille grachten, terwijl de eerste fietsers rustig over de brug reden.",
+      "translation": "In the early morning soft sunlight reflected off the quiet canals as the first cyclists rode calmly over the bridge.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "nl",
+          "seed": 470,
+          "wav": "languages/421m/nl.wav",
+          "mp3": "languages/421m/nl.mp3",
+          "duration_s": 6.08,
+          "ttfa_ms": 30.3,
+          "speed_xrt": 24.8,
+          "utmos": 3.627,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "In de vroege ochtend weerkaatste het zachte zonlicht in de stille grachten, terwijl de eerste fietsers rustig over de brug reden."
+        }
+      }
+    },
+    {
+      "lang": "vi",
+      "name": "Vietnamese",
+      "native_name": "Tiếng Việt",
+      "tier": "flagship-only",
+      "variety": null,
+      "text": "Buổi sáng sớm, làn gió mát nhẹ thổi qua mặt hồ yên ả, mang theo hương hoa sen thoang thoảng khắp con phố nhỏ.",
+      "translation": "Early in the morning, a gentle cool breeze swept across the calm lake, carrying a faint scent of lotus blossoms through the small street.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "vi",
+          "seed": 471,
+          "wav": "languages/421m/vi.wav",
+          "mp3": "languages/421m/vi.mp3",
+          "duration_s": 6.5,
+          "ttfa_ms": 29.8,
+          "speed_xrt": 25.78,
+          "utmos": 3.692,
+          "wer_pct": 4.17,
+          "cer_pct": 1.2,
+          "asr_hypothesis": "Buổi sáng sớm, làng gió mát nhẹ thổi qua mặt hồ yên ả, mang theo hương hoa sen thoang thoảng khắp con phố nhỏ."
+        }
+      }
+    },
+    {
+      "lang": "yue",
+      "name": "Cantonese",
+      "native_name": "粵語",
+      "tier": "flagship-only",
+      "variety": null,
+      "text": "今朝天氣好涼爽，我喺海傍散步嗰陣，見到渡輪慢慢駛過維多利亞港，風景真係好靚。",
+      "translation": "The weather is so crisp this morning; while strolling along the waterfront I watched the ferry glide slowly across Victoria Harbour—such a lovely view.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "yue",
+          "seed": 472,
+          "wav": "languages/421m/yue.wav",
+          "mp3": "languages/421m/yue.mp3",
+          "duration_s": 8.19,
+          "ttfa_ms": 39.0,
+          "speed_xrt": 27.58,
+          "utmos": 3.593,
+          "wer_pct": 100.0,
+          "cer_pct": 29.41,
+          "asr_hypothesis": "今早天氣好涼爽。我在海旁散步的時候,見到杜倫慢慢駛過維多利亞港。風景真是好美。"
+        }
+      }
+    },
+    {
+      "lang": "sv",
+      "name": "Swedish",
+      "native_name": "Svenska",
+      "tier": "flagship-only",
+      "variety": null,
+      "text": "En klar höstmorgon glittrade vattnet längs kajen medan doften av nybakade kanelbullar spred sig från det lilla bageriet.",
+      "translation": "On a crisp autumn morning the water sparkled along the quay while the scent of freshly baked cinnamon buns spread from the little bakery.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "sv",
+          "seed": 470,
+          "wav": "languages/421m/sv.wav",
+          "mp3": "languages/421m/sv.mp3",
+          "duration_s": 6.8,
+          "ttfa_ms": 29.8,
+          "speed_xrt": 27.57,
+          "utmos": 3.477,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "En klar höstmorgon glittrade vattnet längs kajen medan doften av nybakade kanelbullar spred sig från det lilla bageriet."
+        }
+      }
+    },
+    {
+      "lang": "ur",
+      "name": "Urdu",
+      "native_name": "اردو",
+      "tier": "flagship-only",
+      "variety": null,
+      "text": "صبح کی ٹھنڈی ہوا میں پرانے باغ کے درخت جھوم رہے تھے اور دور سے تازہ چائے کی خوشبو آ رہی تھی۔",
+      "translation": "In the cool morning breeze the trees of the old garden swayed, and the aroma of fresh tea drifted from afar.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "ur",
+          "seed": 470,
+          "wav": "languages/421m/ur.wav",
+          "mp3": "languages/421m/ur.mp3",
+          "duration_s": 5.66,
+          "ttfa_ms": 29.1,
+          "speed_xrt": 28.25,
+          "utmos": 3.693,
+          "wer_pct": 4.55,
+          "cer_pct": 1.43,
+          "asr_hypothesis": "صبح کی تھنڈی ہوا میں پرانے باغ کے درخت جھوم رہے تھے اور دور سے تازہ چائے کی خوشبو آ رہی تھی"
+        }
+      }
+    },
+    {
+      "lang": "th",
+      "name": "Thai",
+      "native_name": "ไทย",
+      "tier": "flagship-only",
+      "variety": null,
+      "text": "ยามเช้าอากาศเย็นสบาย ลมอ่อนๆ พัดผ่านริมแม่น้ำ พร้อมกลิ่นหอมของกาแฟคั่วสดจากร้านเล็กๆ ริมทาง",
+      "translation": "The morning air is cool and pleasant; a gentle breeze blows along the riverbank carrying the aroma of freshly roasted coffee from a small roadside shop.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "th",
+          "seed": 470,
+          "wav": "languages/421m/th.wav",
+          "mp3": "languages/421m/th.mp3",
+          "duration_s": 7.74,
+          "ttfa_ms": 30.5,
+          "speed_xrt": 29.32,
+          "utmos": 3.64,
+          "wer_pct": 60.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "ยามเช้าอากาศเย็นสบาย ลมอ่อนๆ พัดผ่านริมแม่น้ำพร้อมกลิ่นหอมของกาแฟคั่วสดจากร้านเล็กๆริมทาง"
+        }
+      }
+    },
+    {
+      "lang": "bn",
+      "name": "Bengali",
+      "native_name": "বাংলা",
+      "tier": "flagship-only",
+      "variety": null,
+      "text": "ভোরের শান্ত আলোয় নদীর জল ঝিকমিক করছিল, আর পাশের বাগান থেকে ভেসে আসছিল তাজা ফুলের মিষ্টি গন্ধ।",
+      "translation": "In the peaceful light of dawn the river water sparkled, and the sweet fragrance of fresh flowers drifted from the nearby garden.",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "bn",
+          "seed": 472,
+          "wav": "languages/421m/bn.wav",
+          "mp3": "languages/421m/bn.mp3",
+          "duration_s": 6.86,
+          "ttfa_ms": 34.8,
+          "speed_xrt": 26.21,
+          "utmos": 3.509,
+          "wer_pct": 58.82,
+          "cer_pct": 21.05,
+          "asr_hypothesis": "भরের সন্তো আলোয নোদির জল জিক্মিক করছিল আর পাসের বাদান থেকে ভেশে আস্ছিল তাজা ফুলের মিষ্টি গনো।"
+        }
+      }
+    }
+  ],
+  "accents": [
+    {
+      "id": "en_us",
+      "label": "American English (en-US)",
+      "language": "en",
+      "variety": "en-US",
+      "voice": "en-us-m",
+      "text": "Can't we rather park the car near the harbour, check our afternoon schedule, and grab a glass of cold water before the autumn rain arrives?",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "en-us-m",
+          "seed": 471,
+          "wav": "languages/accents/accent_en_us_pokka_421m.wav",
+          "mp3": "languages/accents/accent_en_us_pokka_421m.mp3",
+          "duration_s": 7.4,
+          "ttfa_ms": 40.1,
+          "speed_xrt": 27.2,
+          "utmos": 4.393,
+          "wer_pct": 4.0,
+          "cer_pct": 0.89,
+          "asr_hypothesis": "Can't we rather park the car near the harbor, check our afternoon schedule, and grab a glass of cold water before the autumn rain arrives?"
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "en-us-m",
+          "seed": 471,
+          "wav": "languages/accents/accent_en_us_pokka_mini_12l.wav",
+          "mp3": "languages/accents/accent_en_us_pokka_mini_12l.mp3",
+          "duration_s": 7.54,
+          "ttfa_ms": 9.8,
+          "speed_xrt": 75.35,
+          "utmos": 4.222,
+          "wer_pct": 4.0,
+          "cer_pct": 0.89,
+          "asr_hypothesis": "Can't we rather park the car near the harbor, check our afternoon schedule, and grab a glass of cold water before the autumn rain arrives?"
+        }
+      }
+    },
+    {
+      "id": "en_gb",
+      "label": "British English (en-GB)",
+      "language": "en",
+      "variety": "en-GB",
+      "voice": "en-gb-m",
+      "text": "Can't we rather park the car near the harbour, check our afternoon schedule, and grab a glass of cold water before the autumn rain arrives?",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "en-gb-m",
+          "seed": 470,
+          "wav": "languages/accents/accent_en_gb_pokka_421m.wav",
+          "mp3": "languages/accents/accent_en_gb_pokka_421m.mp3",
+          "duration_s": 7.97,
+          "ttfa_ms": 45.9,
+          "speed_xrt": 24.98,
+          "utmos": 4.303,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "Can't we rather park the car near the harbour, check our afternoon schedule and grab a glass of cold water before the autumn rain arrives?"
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "en-gb-m",
+          "seed": 471,
+          "wav": "languages/accents/accent_en_gb_pokka_mini_12l.wav",
+          "mp3": "languages/accents/accent_en_gb_pokka_mini_12l.mp3",
+          "duration_s": 8.47,
+          "ttfa_ms": 10.5,
+          "speed_xrt": 75.64,
+          "utmos": 4.089,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "Can't we rather park the car near the harbour, check our afternoon schedule, and grab a glass of cold water before the autumn rain arrives?"
+        }
+      }
+    },
+    {
+      "id": "en_au",
+      "label": "Australian English (en-AU)",
+      "language": "en",
+      "variety": "en-AU",
+      "voice": "en-au-m",
+      "text": "Can't we rather park the car near the harbour, check our afternoon schedule, and grab a glass of cold water before the autumn rain arrives?",
+      "clips": {
+        "pokka_421m": {
+          "model": "pokka_421m",
+          "voice": "en-au-m",
+          "seed": 472,
+          "wav": "languages/accents/accent_en_au_pokka_421m.wav",
+          "mp3": "languages/accents/accent_en_au_pokka_421m.mp3",
+          "duration_s": 8.16,
+          "ttfa_ms": 45.0,
+          "speed_xrt": 26.95,
+          "utmos": 4.422,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "Can't we rather park the car near the harbour, check our afternoon schedule, and grab a glass of cold water before the autumn rain arrives?"
+        },
+        "pokka_mini_12l": {
+          "model": "pokka_mini_12l",
+          "voice": "en-au-m",
+          "seed": 471,
+          "wav": "languages/accents/accent_en_au_pokka_mini_12l.wav",
+          "mp3": "languages/accents/accent_en_au_pokka_mini_12l.mp3",
+          "duration_s": 9.51,
+          "ttfa_ms": 10.1,
+          "speed_xrt": 80.73,
+          "utmos": 3.837,
+          "wer_pct": 0.0,
+          "cer_pct": 0.0,
+          "asr_hypothesis": "Can't we rather park the car near the harbour, check our afternoon schedule, and grab a glass of cold water before the autumn rain arrives?"
+        }
+      }
+    }
+  ],
+  "capabilities": {
+    "voice_cloning": [
+      {
+        "id": "studio_us_male",
+        "title": "5-Second Studio Reference (US English)",
+        "source": "HiFi-TTS-2 clean studio human reference (CC-BY-4.0)",
+        "language": "en",
+        "variety": "en-US",
+        "text": "With just five seconds of reference audio, Pokka captures the speaker's timbre and cadence completely offline on Apple Silicon—no fine-tuning or cloud upload required.",
+        "reference": {
+          "wav": "capabilities/voice-cloning/studio_us_male_ref.wav",
+          "mp3": "capabilities/voice-cloning/studio_us_male_ref.mp3",
+          "duration_s": 3.6,
+          "utmos": 4.418
+        },
+        "clips": {
+          "pokka_421m": {
+            "model": "pokka_421m",
+            "seed": 471,
+            "wav": "capabilities/voice-cloning/studio_us_male_pokka_421m.wav",
+            "mp3": "capabilities/voice-cloning/studio_us_male_pokka_421m.mp3",
+            "duration_s": 10.94,
+            "ttfa_ms": 45.2,
+            "speed_xrt": 25.61,
+            "utmos": 4.447,
+            "spk_sim": 0.9643,
+            "wer_pct": 3.85,
+            "cer_pct": 1.43,
+            "asr_hypothesis": "With just five seconds of reference audio, POCA captures the speaker's timbre and cadence completely offline on Apple Silicon. No fine-tuning or cloud upload required."
+          },
+          "pokka_mini_12l": {
+            "model": "pokka_mini_12l",
+            "seed": 471,
+            "wav": "capabilities/voice-cloning/studio_us_male_pokka_mini_12l.wav",
+            "mp3": "capabilities/voice-cloning/studio_us_male_pokka_mini_12l.mp3",
+            "duration_s": 10.95,
+            "ttfa_ms": 10.7,
+            "speed_xrt": 77.11,
+            "utmos": 4.191,
+            "spk_sim": 0.9616,
+            "wer_pct": 3.85,
+            "cer_pct": 2.14,
+            "asr_hypothesis": "With just five seconds of reference audio, Paca captures the speaker's timbre and cadence completely offline on Apple Silicon. No fine tuning or cloud upload required."
+          }
+        }
+      },
+      {
+        "id": "studio_uk_voice",
+        "title": "5-Second British Studio Reference (UK English)",
+        "source": "HiFi-TTS-2 UK studio human reference (CC-BY-4.0)",
+        "language": "en",
+        "variety": "en-GB",
+        "text": "By dusk, the fog had settled along the cobbled lane, and the warm lantern above the bookshop door was the only light still glowing on the square.",
+        "reference": {
+          "wav": "capabilities/voice-cloning/studio_uk_voice_ref.wav",
+          "mp3": "capabilities/voice-cloning/studio_uk_voice_ref.mp3",
+          "duration_s": 5.0,
+          "utmos": 4.394
+        },
+        "clips": {
+          "pokka_421m": {
+            "model": "pokka_421m",
+            "seed": 470,
+            "wav": "capabilities/voice-cloning/studio_uk_voice_pokka_421m.wav",
+            "mp3": "capabilities/voice-cloning/studio_uk_voice_pokka_421m.mp3",
+            "duration_s": 7.7,
+            "ttfa_ms": 40.4,
+            "speed_xrt": 24.11,
+            "utmos": 4.397,
+            "spk_sim": 0.9751,
+            "wer_pct": 0.0,
+            "cer_pct": 0.0,
+            "asr_hypothesis": "By dusk the fog had settled along the cobbled lane, and the warm lantern above the bookshop door was the only light still glowing on the square."
+          },
+          "pokka_mini_12l": {
+            "model": "pokka_mini_12l",
+            "seed": 472,
+            "wav": "capabilities/voice-cloning/studio_uk_voice_pokka_mini_12l.wav",
+            "mp3": "capabilities/voice-cloning/studio_uk_voice_pokka_mini_12l.mp3",
+            "duration_s": 7.63,
+            "ttfa_ms": 9.8,
+            "speed_xrt": 76.49,
+            "utmos": 3.975,
+            "spk_sim": 0.9602,
+            "wer_pct": 0.0,
+            "cer_pct": 0.0,
+            "asr_hypothesis": "By dusk the fog had settled along the cobbled lane, and the warm lantern above the bookshop door was the only light still glowing on the square."
+          }
+        }
+      }
+    ],
+    "denoise_ab": [
+      {
+        "id": "noisy_mic_1",
+        "title": "Noisy Laptop Mic — Dramatic Restoration (Common Voice 25216968)",
+        "source": "Mozilla Common Voice EN (CC0-1.0, noisy home mic)",
+        "language": "en",
+        "variety": "en-US",
+        "text": "Even when a reference clip is recorded on a noisy laptop microphone, built-in DeepFilterNet denoising cleans the voice prompt in seventy milliseconds before cloning.",
+        "reference": {
+          "raw_wav": "capabilities/denoise-ab/noisy_mic_1_ref_raw.wav",
+          "raw_mp3": "capabilities/denoise-ab/noisy_mic_1_ref_raw.mp3",
+          "denoised_wav": "capabilities/denoise-ab/noisy_mic_1_ref_denoised.wav",
+          "denoised_mp3": "capabilities/denoise-ab/noisy_mic_1_ref_denoised.mp3",
+          "duration_s": 4.26,
+          "raw_utmos": 2.055,
+          "denoised_utmos": 2.387,
+          "spk_preserve": 0.9979
+        },
+        "clips": {
+          "pokka_421m": {
+            "raw": {
+              "model": "pokka_421m",
+              "denoise": false,
+              "seed": 471,
+              "wav": "capabilities/denoise-ab/noisy_mic_1_pokka_421m_raw.wav",
+              "mp3": "capabilities/denoise-ab/noisy_mic_1_pokka_421m_raw.mp3",
+              "duration_s": 9.67,
+              "ttfa_ms": 46.4,
+              "speed_xrt": 25.11,
+              "utmos": 3.867,
+              "spk_sim": 0.9569,
+              "wer_pct": 0.0,
+              "cer_pct": 0.0,
+              "asr_hypothesis": "Even when a reference clip is recorded on a noisy laptop microphone, built-in DeepFilterNet denoising cleans the voice prompt in 70 milliseconds before cloning."
+            },
+            "denoised": {
+              "model": "pokka_421m",
+              "denoise": true,
+              "seed": 471,
+              "wav": "capabilities/denoise-ab/noisy_mic_1_pokka_421m_denoised.wav",
+              "mp3": "capabilities/denoise-ab/noisy_mic_1_pokka_421m_denoised.mp3",
+              "duration_s": 9.17,
+              "ttfa_ms": 46.3,
+              "speed_xrt": 26.04,
+              "utmos": 4.116,
+              "spk_sim": 0.9262,
+              "wer_pct": 0.0,
+              "cer_pct": 0.0,
+              "asr_hypothesis": "Even when a reference clip is recorded on a noisy laptop microphone, built-in DeepFilterNet denoising cleans the voice prompt in 70 milliseconds before cloning."
+            }
+          },
+          "pokka_mini_12l": {
+            "raw": {
+              "model": "pokka_mini_12l",
+              "denoise": false,
+              "seed": 471,
+              "wav": "capabilities/denoise-ab/noisy_mic_1_pokka_mini_12l_raw.wav",
+              "mp3": "capabilities/denoise-ab/noisy_mic_1_pokka_mini_12l_raw.mp3",
+              "duration_s": 9.33,
+              "ttfa_ms": 10.2,
+              "speed_xrt": 77.18,
+              "utmos": 3.53,
+              "spk_sim": 0.9159,
+              "wer_pct": 0.0,
+              "cer_pct": 0.0,
+              "asr_hypothesis": "Even when a reference clip is recorded on a noisy laptop microphone, built-in DeepFilterNet denoising cleans the voice prompt in 70 milliseconds before cloning."
+            },
+            "denoised": {
+              "model": "pokka_mini_12l",
+              "denoise": true,
+              "seed": 471,
+              "wav": "capabilities/denoise-ab/noisy_mic_1_pokka_mini_12l_denoised.wav",
+              "mp3": "capabilities/denoise-ab/noisy_mic_1_pokka_mini_12l_denoised.mp3",
+              "duration_s": 9.31,
+              "ttfa_ms": 10.5,
+              "speed_xrt": 75.5,
+              "utmos": 3.234,
+              "spk_sim": 0.9077,
+              "wer_pct": 0.0,
+              "cer_pct": 0.0,
+              "asr_hypothesis": "Even when a reference clip is recorded on a noisy laptop microphone, built-in DeepFilterNet denoising cleans the voice prompt in 70 milliseconds before cloning."
+            }
+          }
+        }
+      },
+      {
+        "id": "noisy_mic_2",
+        "title": "Room Reverb & Background Hum (Common Voice 573135)",
+        "source": "Mozilla Common Voice EN (CC0-1.0, noisy mic)",
+        "language": "en",
+        "variety": "en-US",
+        "text": "I've never heard a local voice clone clean up room noise this effortlessly while still preserving the speaker's natural character.",
+        "reference": {
+          "raw_wav": "capabilities/denoise-ab/noisy_mic_2_ref_raw.wav",
+          "raw_mp3": "capabilities/denoise-ab/noisy_mic_2_ref_raw.mp3",
+          "denoised_wav": "capabilities/denoise-ab/noisy_mic_2_ref_denoised.wav",
+          "denoised_mp3": "capabilities/denoise-ab/noisy_mic_2_ref_denoised.mp3",
+          "duration_s": 4.05,
+          "raw_utmos": 3.736,
+          "denoised_utmos": 3.898,
+          "spk_preserve": 0.9944
+        },
+        "clips": {
+          "pokka_421m": {
+            "raw": {
+              "model": "pokka_421m",
+              "denoise": false,
+              "seed": 471,
+              "wav": "capabilities/denoise-ab/noisy_mic_2_pokka_421m_raw.wav",
+              "mp3": "capabilities/denoise-ab/noisy_mic_2_pokka_421m_raw.mp3",
+              "duration_s": 5.61,
+              "ttfa_ms": 39.6,
+              "speed_xrt": 23.11,
+              "utmos": 3.982,
+              "spk_sim": 0.9504,
+              "wer_pct": 0.0,
+              "cer_pct": 0.0,
+              "asr_hypothesis": "I've never heard a local voice clone clean up room noise this effortlessly while still preserving the speaker's natural character."
+            },
+            "denoised": {
+              "model": "pokka_421m",
+              "denoise": true,
+              "seed": 470,
+              "wav": "capabilities/denoise-ab/noisy_mic_2_pokka_421m_denoised.wav",
+              "mp3": "capabilities/denoise-ab/noisy_mic_2_pokka_421m_denoised.mp3",
+              "duration_s": 5.33,
+              "ttfa_ms": 39.6,
+              "speed_xrt": 24.04,
+              "utmos": 4.257,
+              "spk_sim": 0.9698,
+              "wer_pct": 0.0,
+              "cer_pct": 0.0,
+              "asr_hypothesis": "I've never heard a local voice clone clean up room noise this effortlessly while still preserving the speaker's natural character."
+            }
+          },
+          "pokka_mini_12l": {
+            "raw": {
+              "model": "pokka_mini_12l",
+              "denoise": false,
+              "seed": 470,
+              "wav": "capabilities/denoise-ab/noisy_mic_2_pokka_mini_12l_raw.wav",
+              "mp3": "capabilities/denoise-ab/noisy_mic_2_pokka_mini_12l_raw.mp3",
+              "duration_s": 6.48,
+              "ttfa_ms": 10.0,
+              "speed_xrt": 79.01,
+              "utmos": 3.901,
+              "spk_sim": 0.9413,
+              "wer_pct": 0.0,
+              "cer_pct": 0.0,
+              "asr_hypothesis": "I've never heard a local voice clone clean up room noise this effortlessly while still preserving the speaker's natural character."
+            },
+            "denoised": {
+              "model": "pokka_mini_12l",
+              "denoise": true,
+              "seed": 472,
+              "wav": "capabilities/denoise-ab/noisy_mic_2_pokka_mini_12l_denoised.wav",
+              "mp3": "capabilities/denoise-ab/noisy_mic_2_pokka_mini_12l_denoised.mp3",
+              "duration_s": 5.55,
+              "ttfa_ms": 8.9,
+              "speed_xrt": 74.69,
+              "utmos": 3.791,
+              "spk_sim": 0.9556,
+              "wer_pct": 0.0,
+              "cer_pct": 0.0,
+              "asr_hypothesis": "I've never heard a local voice clone clean up room noise this effortlessly while still preserving the speaker's natural character."
+            }
+          }
+        }
+      },
+      {
+        "id": "noisy_mic_3",
+        "title": "Low-SNR Consumer Mic (Common Voice 19284142)",
+        "source": "Mozilla Common Voice EN (CC0-1.0, noisy mic)",
+        "language": "en",
+        "variety": "en-US",
+        "text": "Instead of echoing background static into the synthesized audio, denoising turns an everyday voice memo into a studio-clean voice prompt.",
+        "reference": {
+          "raw_wav": "capabilities/denoise-ab/noisy_mic_3_ref_raw.wav",
+          "raw_mp3": "capabilities/denoise-ab/noisy_mic_3_ref_raw.mp3",
+          "denoised_wav": "capabilities/denoise-ab/noisy_mic_3_ref_denoised.wav",
+          "denoised_mp3": "capabilities/denoise-ab/noisy_mic_3_ref_denoised.mp3",
+          "duration_s": 3.56,
+          "raw_utmos": 3.02,
+          "denoised_utmos": 3.253,
+          "spk_preserve": 0.9979
+        },
+        "clips": {
+          "pokka_421m": {
+            "raw": {
+              "model": "pokka_421m",
+              "denoise": false,
+              "seed": 472,
+              "wav": "capabilities/denoise-ab/noisy_mic_3_pokka_421m_raw.wav",
+              "mp3": "capabilities/denoise-ab/noisy_mic_3_pokka_421m_raw.mp3",
+              "duration_s": 7.85,
+              "ttfa_ms": 39.7,
+              "speed_xrt": 25.54,
+              "utmos": 4.332,
+              "spk_sim": 0.9377,
+              "wer_pct": 0.0,
+              "cer_pct": 0.0,
+              "asr_hypothesis": "Instead of echoing background static into the synthesized audio, denoising turns an everyday voice memo into a studio clean voice prompt."
+            },
+            "denoised": {
+              "model": "pokka_421m",
+              "denoise": true,
+              "seed": 472,
+              "wav": "capabilities/denoise-ab/noisy_mic_3_pokka_421m_denoised.wav",
+              "mp3": "capabilities/denoise-ab/noisy_mic_3_pokka_421m_denoised.mp3",
+              "duration_s": 7.6,
+              "ttfa_ms": 38.7,
+              "speed_xrt": 26.07,
+              "utmos": 4.311,
+              "spk_sim": 0.9325,
+              "wer_pct": 0.0,
+              "cer_pct": 0.0,
+              "asr_hypothesis": "Instead of echoing background static into the synthesized audio, Denoising turns an Everyday Voice memo into a Studio Clean Voice prompt."
+            }
+          },
+          "pokka_mini_12l": {
+            "raw": {
+              "model": "pokka_mini_12l",
+              "denoise": false,
+              "seed": 470,
+              "wav": "capabilities/denoise-ab/noisy_mic_3_pokka_mini_12l_raw.wav",
+              "mp3": "capabilities/denoise-ab/noisy_mic_3_pokka_mini_12l_raw.mp3",
+              "duration_s": 8.47,
+              "ttfa_ms": 10.1,
+              "speed_xrt": 81.71,
+              "utmos": 3.454,
+              "spk_sim": 0.8857,
+              "wer_pct": 0.0,
+              "cer_pct": 0.0,
+              "asr_hypothesis": "Instead of echoing background static into the synthesized audio, denoising turns an everyday voice memo into a studio clean voice prompt."
+            },
+            "denoised": {
+              "model": "pokka_mini_12l",
+              "denoise": true,
+              "seed": 470,
+              "wav": "capabilities/denoise-ab/noisy_mic_3_pokka_mini_12l_denoised.wav",
+              "mp3": "capabilities/denoise-ab/noisy_mic_3_pokka_mini_12l_denoised.mp3",
+              "duration_s": 7.85,
+              "ttfa_ms": 8.9,
+              "speed_xrt": 77.09,
+              "utmos": 3.753,
+              "spk_sim": 0.9155,
+              "wer_pct": 0.0,
+              "cer_pct": 0.0,
+              "asr_hypothesis": "Instead of echoing background static into the synthesized audio, denoising turns an everyday voice memo into a studio clean voice prompt."
+            }
+          }
+        }
+      }
+    ],
+    "cross_lingual": [
+      {
+        "speaker_id": "en_us_m",
+        "voice": "en-us-m",
+        "label": "English (US) Male — LibriSpeech 5105",
+        "clips": {
+          "en": {
+            "lang": "en",
+            "name": "English",
+            "text": "One single five-second English voice sample is all it takes to speak naturally across languages without losing who you are.",
+            "model": "pokka_421m",
+            "voice": "en-us-m",
+            "seed": 472,
+            "wav": "capabilities/cross-lingual/en_us_m_en_pokka_421m.wav",
+            "mp3": "capabilities/cross-lingual/en_us_m_en_pokka_421m.mp3",
+            "duration_s": 6.17,
+            "ttfa_ms": 39.9,
+            "speed_xrt": 25.08,
+            "utmos": 4.441,
+            "wer_pct": 4.76,
+            "cer_pct": 3.92,
+            "asr_hypothesis": "One single 5-second English voice sample is all it takes to speak naturally across languages without losing who you are.",
+            "spk_sim_vs_en": 1.0
+          },
+          "fr": {
+            "lang": "fr",
+            "name": "French",
+            "text": "Un seul échantillon de voix en anglais suffit pour parler français avec un accent naturel et garder le même timbre.",
+            "model": "pokka_421m",
+            "voice": "en-us-m",
+            "seed": 472,
+            "wav": "capabilities/cross-lingual/en_us_m_fr_pokka_421m.wav",
+            "mp3": "capabilities/cross-lingual/en_us_m_fr_pokka_421m.mp3",
+            "duration_s": 5.54,
+            "ttfa_ms": 33.9,
+            "speed_xrt": 28.23,
+            "utmos": 3.798,
+            "wer_pct": 0.0,
+            "cer_pct": 0.0,
+            "asr_hypothesis": "Un seul échantillon de voix en anglais suffit pour parler français avec un accent naturel et garder le même timbre.",
+            "spk_sim_vs_en": 0.8142
+          },
+          "es": {
+            "lang": "es",
+            "name": "Spanish",
+            "text": "Con una sola muestra de cinco segundos en inglés, la misma voz puede hablar español con fluidez y naturalidad.",
+            "model": "pokka_421m",
+            "voice": "en-us-m",
+            "seed": 472,
+            "wav": "capabilities/cross-lingual/en_us_m_es_pokka_421m.wav",
+            "mp3": "capabilities/cross-lingual/en_us_m_es_pokka_421m.mp3",
+            "duration_s": 6.47,
+            "ttfa_ms": 26.1,
+            "speed_xrt": 27.68,
+            "utmos": 3.916,
+            "wer_pct": 0.0,
+            "cer_pct": 0.0,
+            "asr_hypothesis": "Con una sola muestra de cinco segundos en inglés, la misma voz puede hablar español con fluidez y naturalidad.",
+            "spk_sim_vs_en": 0.7575
+          },
+          "de": {
+            "lang": "de",
+            "name": "German",
+            "text": "Mit einer einzigen kurzen englischen Sprachprobe kann dieselbe Stimme völlig natürlich und flüssig Deutsch sprechen.",
+            "model": "pokka_421m",
+            "voice": "en-us-m",
+            "seed": 472,
+            "wav": "capabilities/cross-lingual/en_us_m_de_pokka_421m.wav",
+            "mp3": "capabilities/cross-lingual/en_us_m_de_pokka_421m.mp3",
+            "duration_s": 8.63,
+            "ttfa_ms": 25.0,
+            "speed_xrt": 30.24,
+            "utmos": 4.071,
+            "wer_pct": 13.33,
+            "cer_pct": 9.9,
+            "asr_hypothesis": "Mit einer einzigen kurzen englischen Sprachprobe kann dieselbe Stimme völlig natürlich und flüssig Deutsch sprechen. Viel Falles.",
+            "spk_sim_vs_en": 0.7156
+          },
+          "ja": {
+            "lang": "ja",
+            "name": "Japanese",
+            "text": "たった五秒の英語の音声サンプルだけで、同じ声のまま自然な日本語を話すことができます。",
+            "model": "pokka_421m",
+            "voice": "en-us-m",
+            "seed": 470,
+            "wav": "capabilities/cross-lingual/en_us_m_ja_pokka_421m.wav",
+            "mp3": "capabilities/cross-lingual/en_us_m_ja_pokka_421m.mp3",
+            "duration_s": 6.07,
+            "ttfa_ms": 29.5,
+            "speed_xrt": 28.58,
+            "utmos": 3.973,
+            "wer_pct": 50.0,
+            "cer_pct": 2.5,
+            "asr_hypothesis": "たった5秒の英語の音声サンプルだけで、同じ声のまま自然な日本語を話すことができます。",
+            "spk_sim_vs_en": 0.7708
+          },
+          "zh": {
+            "lang": "zh",
+            "name": "Mandarin Chinese",
+            "text": "只需要五秒钟的英文声音样本，就能用同一个人的音色自然流利地说出中文。",
+            "model": "pokka_421m",
+            "voice": "en-us-m",
+            "seed": 471,
+            "wav": "capabilities/cross-lingual/en_us_m_zh_pokka_421m.wav",
+            "mp3": "capabilities/cross-lingual/en_us_m_zh_pokka_421m.mp3",
+            "duration_s": 6.01,
+            "ttfa_ms": 32.6,
+            "speed_xrt": 25.75,
+            "utmos": 3.832,
+            "wer_pct": 50.0,
+            "cer_pct": 3.12,
+            "asr_hypothesis": "只需要5秒钟的英文声音样本,就能用同一个人的音色自然流利地说出中文。",
+            "spk_sim_vs_en": 0.7859
+          }
+        }
+      },
+      {
+        "speaker_id": "en_gb_f",
+        "voice": "en-gb-f",
+        "label": "English (UK) Female — VCTK p229",
+        "clips": {
+          "en": {
+            "lang": "en",
+            "name": "English",
+            "text": "One single five-second English voice sample is all it takes to speak naturally across languages without losing who you are.",
+            "model": "pokka_421m",
+            "voice": "en-gb-f",
+            "seed": 470,
+            "wav": "capabilities/cross-lingual/en_gb_f_en_pokka_421m.wav",
+            "mp3": "capabilities/cross-lingual/en_gb_f_en_pokka_421m.mp3",
+            "duration_s": 6.07,
+            "ttfa_ms": 43.2,
+            "speed_xrt": 24.84,
+            "utmos": 4.358,
+            "wer_pct": 0.0,
+            "cer_pct": 0.0,
+            "asr_hypothesis": "One single five-second English voice sample is all it takes to speak naturally across languages without losing who you are.",
+            "spk_sim_vs_en": 1.0
+          },
+          "fr": {
+            "lang": "fr",
+            "name": "French",
+            "text": "Un seul échantillon de voix en anglais suffit pour parler français avec un accent naturel et garder le même timbre.",
+            "model": "pokka_421m",
+            "voice": "en-gb-f",
+            "seed": 472,
+            "wav": "capabilities/cross-lingual/en_gb_f_fr_pokka_421m.wav",
+            "mp3": "capabilities/cross-lingual/en_gb_f_fr_pokka_421m.mp3",
+            "duration_s": 4.76,
+            "ttfa_ms": 36.4,
+            "speed_xrt": 23.26,
+            "utmos": 3.726,
+            "wer_pct": 0.0,
+            "cer_pct": 0.0,
+            "asr_hypothesis": "Un seul échantillon de voix en anglais suffit pour parler français avec un accent naturel et garder le même timbre.",
+            "spk_sim_vs_en": 0.8934
+          },
+          "es": {
+            "lang": "es",
+            "name": "Spanish",
+            "text": "Con una sola muestra de cinco segundos en inglés, la misma voz puede hablar español con fluidez y naturalidad.",
+            "model": "pokka_421m",
+            "voice": "en-gb-f",
+            "seed": 472,
+            "wav": "capabilities/cross-lingual/en_gb_f_es_pokka_421m.wav",
+            "mp3": "capabilities/cross-lingual/en_gb_f_es_pokka_421m.mp3",
+            "duration_s": 5.59,
+            "ttfa_ms": 30.6,
+            "speed_xrt": 24.86,
+            "utmos": 3.938,
+            "wer_pct": 0.0,
+            "cer_pct": 0.0,
+            "asr_hypothesis": "Con una sola muestra de cinco segundos en inglés, la misma voz puede hablar español con fluidez y naturalidad.",
+            "spk_sim_vs_en": 0.8817
+          },
+          "de": {
+            "lang": "de",
+            "name": "German",
+            "text": "Mit einer einzigen kurzen englischen Sprachprobe kann dieselbe Stimme völlig natürlich und flüssig Deutsch sprechen.",
+            "model": "pokka_421m",
+            "voice": "en-gb-f",
+            "seed": 472,
+            "wav": "capabilities/cross-lingual/en_gb_f_de_pokka_421m.wav",
+            "mp3": "capabilities/cross-lingual/en_gb_f_de_pokka_421m.mp3",
+            "duration_s": 5.79,
+            "ttfa_ms": 31.4,
+            "speed_xrt": 25.48,
+            "utmos": 4.024,
+            "wer_pct": 0.0,
+            "cer_pct": 0.0,
+            "asr_hypothesis": "Mit einer einzigen kurzen englischen Sprachprobe kann dieselbe Stimme völlig natürlich und flüssig Deutsch sprechen.",
+            "spk_sim_vs_en": 0.8988
+          },
+          "ja": {
+            "lang": "ja",
+            "name": "Japanese",
+            "text": "たった五秒の英語の音声サンプルだけで、同じ声のまま自然な日本語を話すことができます。",
+            "model": "pokka_421m",
+            "voice": "en-gb-f",
+            "seed": 472,
+            "wav": "capabilities/cross-lingual/en_gb_f_ja_pokka_421m.wav",
+            "mp3": "capabilities/cross-lingual/en_gb_f_ja_pokka_421m.mp3",
+            "duration_s": 7.8,
+            "ttfa_ms": 34.6,
+            "speed_xrt": 27.04,
+            "utmos": 3.943,
+            "wer_pct": 50.0,
+            "cer_pct": 2.5,
+            "asr_hypothesis": "たった5秒の英語の音声サンプルだけで、同じ声のまま自然な日本語を話すことができます。",
+            "spk_sim_vs_en": 0.9041
+          },
+          "zh": {
+            "lang": "zh",
+            "name": "Mandarin Chinese",
+            "text": "只需要五秒钟的英文声音样本，就能用同一个人的音色自然流利地说出中文。",
+            "model": "pokka_421m",
+            "voice": "en-gb-f",
+            "seed": 472,
+            "wav": "capabilities/cross-lingual/en_gb_f_zh_pokka_421m.wav",
+            "mp3": "capabilities/cross-lingual/en_gb_f_zh_pokka_421m.mp3",
+            "duration_s": 9.93,
+            "ttfa_ms": 34.5,
+            "speed_xrt": 28.58,
+            "utmos": 3.745,
+            "wer_pct": 100.0,
+            "cer_pct": 0.0,
+            "asr_hypothesis": "只需要五秒钟的英文声、音样本,就能用同一个人的音色自然流利地说出中文。",
+            "spk_sim_vs_en": 0.9762
+          }
+        }
+      }
+    ]
+  }
+}

@@ -182,25 +182,20 @@ export function bindSynthesizer(_node, signal, getSettings, onCpuFallback) {
       if (signal.aborted) return;
       const msg = e.data || {};
       if (msg.type === "capabilities") {
-        const simdBadge = $("badgeSimd");
-        simdBadge.innerHTML = `<span class="dot"></span>${msg.simd128 ? "WASM SIMD128" : "WASM Scalar"} · v${msg.version}`;
-        if (msg.simd128) simdBadge.classList.add("good");
-
         const gpuBadge = $("badgeGpu");
         if (msg.hasNavigatorGpu) {
-          gpuBadge.innerHTML = '<span class="dot"></span>WebGPU detected';
-          gpuBadge.classList.add("good");
+          gpuBadge.textContent = "WebGPU detected";
         } else {
           const note = isMobileSafari()
             ? "CPU fallback (iOS 26+ enables WebGPU)"
             : "WebGPU unavailable · CPU fallback";
-          gpuBadge.innerHTML = `<span class="dot"></span>${note}`;
+          gpuBadge.textContent = note;
           onCpuFallback();
         }
 
         if (msg.cached) {
-          $("loadTitle").textContent = "Pokka Mini 1.0 is cached locally in your browser";
-          $("loadSub").textContent = "132 MB weights ready offline · loads in ~1 second";
+          $("loadTitle").textContent = "Pokka Mini is cached in your browser";
+          $("loadSub").textContent = "132 MB, ready offline";
           $("btnLoad").textContent = "Load from cache";
           $("btnClearCache").hidden = false;
         }
@@ -218,28 +213,23 @@ export function bindSynthesizer(_node, signal, getSettings, onCpuFallback) {
       if (msg.type === "loaded") {
         modelLoaded = true;
         loadingPromise = null;
-        $("progressWrap").hidden = false;
-        $("progressFill").style.width = "100%";
+        $("progressWrap").hidden = true;
         const sec = (msg.elapsedMs / 1000).toFixed(1);
-        $("loadTitle").textContent = msg.hasWebGpu
-          ? `Ready on WebGPU (${msg.adapter})`
-          : "Ready on WASM SIMD128 (CPU)";
+        $("loadTitle").textContent = msg.hasWebGpu ? "Ready on WebGPU" : "Ready on WASM SIMD128 (CPU)";
         $("loadSub").textContent = msg.fromCache
-          ? `Loaded from browser cache in ${sec}s · zero network used`
-          : `Downloaded & cached in ${sec}s · repeat visits load offline`;
-        $("btnLoad").textContent = "Loaded";
-        $("btnLoad").disabled = true;
+          ? `Loaded from browser cache in ${sec} s`
+          : `Downloaded in ${sec} s. Repeat visits load offline.`;
+        $("btnLoad").hidden = true;
         $("btnClearCache").hidden = false;
 
         const gpuBadge = $("badgeGpu");
         if (msg.hasWebGpu) {
-          gpuBadge.innerHTML = `<span class="dot"></span>WebGPU: ${msg.adapter}`;
-          gpuBadge.classList.add("good");
+          gpuBadge.textContent = "Running on WebGPU";
         } else {
-          gpuBadge.innerHTML = '<span class="dot"></span>Running on WASM SIMD128 CPU';
+          gpuBadge.textContent = "Running on WASM SIMD128 CPU";
           onCpuFallback();
         }
-        setStatus("Model ready — press Speak to synthesize.", false);
+        setStatus("Ready. Press Speak to synthesize.", false);
         if (loadResolve) {
           loadResolve();
           loadResolve = loadReject = null;
@@ -280,9 +270,7 @@ export function bindSynthesizer(_node, signal, getSettings, onCpuFallback) {
           }
           const dur = totalLen / 24000;
           const elapsed = Math.max(msg.elapsedMs / 1000, 1e-4);
-          $("statSpeed").textContent = `${(dur / elapsed).toFixed(2)}× RT`;
-          $("statDur").textContent = `${dur.toFixed(2)} s`;
-          $("statBackend").textContent = msg.backend;
+          $("statSpeed").textContent = `${(dur / elapsed).toFixed(2)}×`;
 
           if (lastWavUrl) URL.revokeObjectURL(lastWavUrl);
           lastWavUrl = URL.createObjectURL(encodeWav(merged, 24000));
@@ -371,9 +359,9 @@ export function bindSynthesizer(_node, signal, getSettings, onCpuFallback) {
     activeJobId += 1;
     isSpeaking = true;
     $("btnStop").disabled = false;
+    $("metrics").hidden = false;
     $("statTtfa").textContent = "…";
     $("statSpeed").textContent = "…";
-    $("statDur").textContent = "…";
 
     worker.postMessage({
       type: "speak",

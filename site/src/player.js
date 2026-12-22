@@ -1,5 +1,7 @@
 // Square-root scaled absolute peaks for equal intervals of each WAV.
 import peaks from "./peaks.json";
+// Sample metadata ships with the page. Only the audio loads on demand.
+import data from "./manifest.json";
 
 // Pokka 1.0 listening room
 const $ = (id) => document.getElementById(id);
@@ -16,42 +18,80 @@ const esc = (text) =>
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
-const time = (seconds) =>
+export const time = (seconds) =>
   `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
-const icon = (playing) =>
+export const icon = (playing) =>
   `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${
     playing ? "M5 4h5v16H5zm9 0h5v16h-5z" : "M6 3.8v16.4L20 12z"
   }"/></svg>`;
 
+// Precomputed peaks keep all 109 tracks scrubbable without downloading audio on page load.
+export function waveform({ id, label, clip }, large = false) {
+  const samples = atob(peaks[clip.wav]);
+  const count = large ? samples.length : Math.min(112, samples.length);
+  const step = samples.length / count;
+  let bars = "";
+  for (let i = 0; i < count; i++) {
+    const height = Math.max(3, samples.charCodeAt(Math.floor(i * step)) / 2.55);
+    bars += `M${i + 0.5} ${50 - height / 2}v${height}`;
+  }
+  return `<div class="wave" data-wave="${id}">
+  <svg viewBox="0 0 ${count} 100" preserveAspectRatio="none" aria-hidden="true">
+    <path id="${id}-bars" d="${bars}"/>
+    <use href="#${id}-bars"/>
+  </svg>
+  <input type="range" min="0" max="1000" step="1" value="0" data-seek-id="${id}"
+    aria-label="Seek ${esc(label)}" aria-valuetext="0:00 of ${time(Math.round(clip.duration_s))}">
+</div>`;
+}
+
+export const makeTrack = (id, clip, title, meta) => ({
+  id,
+  clip,
+  title,
+  meta,
+  label: `${title}, ${meta}`,
+});
+
+const [us, , uk] = data.kokoro_comparison;
+const { fr, ja } = data.capabilities.cross_lingual[1].clips;
+const heroTracks = [
+  makeTrack("hero_us", us.clips.pokka_421m, "American English", "Pokka"),
+  makeTrack("hero_uk", uk.clips.pokka_mini_12l, "British English", "Pokka Mini"),
+  makeTrack(
+    "hero_book",
+    data.audiobooks.find((b) => b.id === "en_moby_dick_opening" && b.model === pokka[0]),
+    "Moby-Dick",
+    "Audiobook",
+  ),
+  makeTrack("hero_fr", fr, "English to French", "Voice clone"),
+  makeTrack("hero_ja", ja, "English to Japanese", "Voice clone"),
+];
+
+const previewHTML = (t) => `${waveform(t, true)}
+    <div class="scale"><span id="previewTime">0:00</span><span>${time(Math.round(t.clip.duration_s))}</span></div>`;
+
+// Prerendered with the page, so the player has its final size and content on first paint.
+export const samplerHTML =
+  `<div id="preview">${previewHTML(heroTracks[0])}</div>` +
+  heroTracks
+    .map(
+      (t, i) => `
+    <button class="track sampler-row" data-play-id="${t.id}" aria-label="Play ${t.label}" aria-pressed="false" aria-current="${i === 0}">
+      <span class="transport">${icon(false)}</span>
+      <span>${t.title}</span><small>${t.meta}</small><span class="time">${time(Math.round(t.clip.duration_s))}</span>
+    </button>`,
+    )
+    .join("");
+
 // The transport belongs to this route. Never let a late media event update a new visit.
 /** @returns {undefined} */
 export function bindPlayer(_node, signal) {
-  let data;
-  const tracks = new Map();
+  const tracks = new Map(heroTracks.map((t) => [t.id, t]));
   function track(id, clip, title, meta) {
-    const info = { id, clip, title, meta, label: `${title}, ${meta}` };
+    const info = makeTrack(id, clip, title, meta);
     tracks.set(id, info);
     return info;
-  }
-
-  // Precomputed peaks keep all 109 tracks scrubbable without downloading audio on page load.
-  function waveform({ id, label, clip }, large = false) {
-    const samples = atob(peaks[clip.wav]);
-    const count = large ? samples.length : Math.min(112, samples.length);
-    const step = samples.length / count;
-    let bars = "";
-    for (let i = 0; i < count; i++) {
-      const height = Math.max(3, samples.charCodeAt(Math.floor(i * step)) / 2.55);
-      bars += `M${i + 0.5} ${50 - height / 2}v${height}`;
-    }
-    return `<div class="wave" data-wave="${id}">
-    <svg viewBox="0 0 ${count} 100" preserveAspectRatio="none" aria-hidden="true">
-      <path id="${id}-bars" d="${bars}"/>
-      <use href="#${id}-bars"/>
-    </svg>
-    <input type="range" min="0" max="1000" step="1" value="0" data-seek-id="${id}"
-      aria-label="Seek ${esc(label)}" aria-valuetext="0:00 of ${time(Math.round(clip.duration_s))}">
-  </div>`;
   }
 
   function playButton(t) {
@@ -259,44 +299,14 @@ export function bindPlayer(_node, signal) {
     };
   }
 
-  let previewId;
+  let previewId = heroTracks[0].id;
   function selectPreview(t) {
     if (previewId === t.id) return;
     previewId = t.id;
-    $("preview").innerHTML = `${waveform(t, true)}
-    <div class="scale"><span id="previewTime">0:00</span><span>${time(Math.round(t.clip.duration_s))}</span></div>`;
+    $("preview").innerHTML = previewHTML(t);
     for (const row of document.querySelectorAll(".sampler-row")) {
       row.setAttribute("aria-current", String(row.dataset.playId === t.id));
     }
-  }
-
-  function renderSampler() {
-    const [us, , uk] = data.kokoro_comparison;
-    const { fr, ja } = data.capabilities.cross_lingual[1].clips;
-    const picks = [
-      track("hero_us", us.clips.pokka_421m, "American English", "Pokka"),
-      track("hero_uk", uk.clips.pokka_mini_12l, "British English", "Pokka Mini"),
-      track(
-        "hero_book",
-        data.audiobooks.find((b) => b.id === "en_moby_dick_opening" && b.model === pokka[0]),
-        "Moby-Dick",
-        "Audiobook",
-      ),
-      track("hero_fr", fr, "English to French", "Voice clone"),
-      track("hero_ja", ja, "English to Japanese", "Voice clone"),
-    ];
-    $("heroSampler").innerHTML =
-      `<div id="preview"></div>` +
-      picks
-        .map(
-          (t) => `
-    <button class="track sampler-row" data-play-id="${t.id}" aria-label="Play ${t.title}, ${t.meta}" aria-pressed="false">
-      <span class="transport">${icon(false)}</span>
-      <span>${t.title}</span><small>${t.meta}</small><span class="time">${time(Math.round(t.clip.duration_s))}</span>
-    </button>`,
-        )
-        .join("");
-    selectPreview(picks[0]);
   }
 
   function choices(id, entries, selected, change) {
@@ -366,7 +376,6 @@ export function bindPlayer(_node, signal) {
     );
     const item = prompts[compare.index];
     $("kokoroPromptText").textContent = `“${item.text}”`;
-    const metrics = ["UTMOS", "WER", "First audio", "Speed"];
     $("kokoroCards").innerHTML = compare.order
       .map((key, i) => {
         const clip = item.clips[key];
@@ -374,36 +383,24 @@ export function bindPlayer(_node, signal) {
         const name = hidden ? `Model ${letter}` : `${blind ? letter + " · " : ""}${models[key]}`;
         const t = track(`ab_${compare.index}_${key}`, clip, name, hidden ? "Blind test" : clip.voice);
         t.blind = hidden;
-        const values = [
-          clip.utmos.toFixed(3),
-          `${clip.wer_pct.toFixed(2)}%`,
-          `${clip.ttfa_ms.toFixed(1)} ms`,
-          `${clip.speed_xrt.toFixed(1)}×`,
-        ];
-        return `<article class="track comparison ${hidden ? "blind-row" : ""}">
+        return `<article class="track comparison">
       <div><h4>${name}</h4><small>${hidden ? "Blind test" : esc(clip.voice)}</small></div>
       ${player(t)}
-      ${hidden ? "" : `<dl>${metrics.map((label, n) => `<div><dt>${label}</dt><dd>${values[n]}</dd></div>`).join("")}</dl>`}
     </article>`;
       })
       .join("");
     refresh();
   }
 
-  function renderBenchmarks(mode = "release") {
-    // docs/benchmarks.md reports medians. The launch recordings are a separate six-prompt run.
+  function renderBenchmarks() {
+    // Release medians from docs/benchmarks.md: first audio in ms, speed vs. real time.
     const release = {
       pokka_421m: [35.5, 24.6],
       pokka_mini_12l: [15.1, 75.4],
       kokoro_82m: [222.9, 32.5],
     };
-    const demo = data.summary.kokoro_ab;
-    const rows = modelKeys.map((key) =>
-      mode === "release" ? release[key] : [demo[key].mean_ttfa_ms, demo[key].mean_speed_xrt],
-    );
-    $("kokoroCharts").innerHTML =
-      `<div id="benchmarkSwitch" class="switch" role="group" aria-label="Benchmark dataset"></div>
-    <div class="charts">${["Time to first audio", "Generation speed"]
+    const rows = modelKeys.map((key) => release[key]);
+    $("kokoroCharts").innerHTML = `<div class="charts">${["Time to first audio", "Generation speed"]
       .map((title, col) => {
         const max = Math.max(...rows.map((row) => row[col]));
         return `<div><h4>${title}</h4>${rows
@@ -411,39 +408,16 @@ export function bindPlayer(_node, signal) {
             (row, i) => `
         <div class="measurement"><span>${models[modelKeys[i]]}</span>
         <div><i style="width:${(100 * row[col]) / max}%"></i></div>
-        <span>${row[col].toFixed(1)}${col ? "× RT" : " ms"}</span></div>`,
+        <span>${Math.round(row[col])}${col ? "×" : " ms"}</span></div>`,
           )
           .join("")}</div>`;
       })
       .join("")}</div>`;
-    choices(
-      "benchmarkSwitch",
-      [
-        ["release", "Release medians"],
-        ["demo", "Sample averages"],
-      ],
-      mode,
-      renderBenchmarks,
-    );
-    $("benchNote").textContent =
-      mode === "release"
-        ? "Median over five benchmark prompts. Pokka streams audio frame by frame. Kokoro returns a complete utterance at a time."
-        : "Mean over the six passages above. Each row in the listening test shows the measurements for that passage alone.";
   }
 
-  function quality(c) {
-    return [
-      `UTMOS ${c.utmos.toFixed(2)}`,
-      c.wer_pct == null ? "" : `WER ${c.wer_pct}%`,
-      c.cer_pct == null ? "" : `CER ${c.cer_pct}%`,
-    ]
-      .filter(Boolean)
-      .join(" · ");
-  }
-
-  function line(t, heading, info, description = "") {
+  function line(t, heading, description = "") {
     return `<article class="track line"><div><h4>${esc(heading)}</h4>
-    ${description}<small>${esc(info)}</small></div>${player(t)}</article>`;
+    ${description}</div>${player(t)}</article>`;
   }
 
   let language = "en";
@@ -489,11 +463,7 @@ export function bindPlayer(_node, signal) {
       .map((key) => {
         const c = selected.clips[key];
         const t = track(`lang_${language}_${key}`, c, `${selected.name} · ${models[key]}`, c.voice);
-        return line(
-          t,
-          `${models[key]} · ${c.voice}`,
-          `${quality(c)} · ${c.ttfa_ms} ms · ${c.speed_xrt}× RT`,
-        );
+        return line(t, models[key]);
       })
       .join("")}`;
     refresh();
@@ -506,11 +476,7 @@ export function bindPlayer(_node, signal) {
       .map((a) => {
         const c = a.clips[key];
         const label = a.label.split(" (")[0];
-        return line(
-          track(`accent_${a.id}_${key}`, c, label, models[key]),
-          label,
-          `${c.voice} · UTMOS ${c.utmos.toFixed(2)} · ${c.speed_xrt}× RT`,
-        );
+        return line(track(`accent_${a.id}_${key}`, c, label, models[key]), label);
       })
       .join("");
     refresh();
@@ -530,16 +496,13 @@ export function bindPlayer(_node, signal) {
       <div class="switch" id="xlSpeakerSwitch" role="group" aria-label="English voice"></div></div>` +
         Object.values(speaker.clips)
           .map((c) => {
-            const sim = c.lang === "en" ? "Reference" : `Similarity ${c.spk_sim_vs_en.toFixed(3)}`;
             return line(
               track(`xl_${speaker.speaker_id}_${c.lang}`, c, c.name, speaker.label),
               c.name,
-              `${sim} · ${quality(c)}`,
               `<p lang="${c.lang}" dir="auto">${esc(c.text)}</p>`,
             );
           })
-          .join("") +
-        '<p class="note">WavLM measures speaker similarity to the English recording. UTMOS was trained on English speech.</p>';
+          .join("");
       choices(
         "xlSpeakerSwitch",
         items.map((s, i) => [String(i), s.label.split(" —")[0]]),
@@ -554,32 +517,19 @@ export function bindPlayer(_node, signal) {
       const ref = item.reference;
       const { raw, denoised } = item.clips[cap.model];
       const reference = (prefix) => ({ wav: ref[`${prefix}_wav`], duration_s: ref.duration_s });
-      const delta = denoised.utmos - raw.utmos;
       const samples = [
-        ["Original microphone", reference("raw"), `UTMOS ${ref.raw_utmos.toFixed(3)}`],
-        [
-          "Cleaned microphone",
-          reference("denoised"),
-          `UTMOS ${ref.denoised_utmos.toFixed(3)} · Similarity ${ref.spk_preserve.toFixed(3)}`,
-        ],
-        [
-          "Clone from original",
-          raw,
-          `UTMOS ${raw.utmos.toFixed(3)} · Similarity ${raw.spk_sim.toFixed(3)} · WER ${raw.wer_pct}%`,
-        ],
-        [
-          "Clone from cleaned audio",
-          denoised,
-          `UTMOS ${denoised.utmos.toFixed(3)} (${delta >= 0 ? "+" : ""}${delta.toFixed(3)}) · Similarity ${denoised.spk_sim.toFixed(3)} · WER ${denoised.wer_pct}%`,
-        ],
+        ["Original recording", reference("raw")],
+        ["Cleaned recording", reference("denoised")],
+        ["Clone from original", raw],
+        ["Clone from cleaned", denoised],
       ];
       panel.innerHTML =
-        `<div class="split"><p>DeepFilterNet cleans the reference before Pokka encodes the voice.</p>
+        `<div class="split"><p>Cleaning a noisy recording with DeepFilterNet before cloning it.</p>
       <div class="switch" id="denoiseModelSwitch" role="group" aria-label="Denoising model"></div></div>
       <div class="tabs" id="denoiseCaseTabs" role="group" aria-label="Recording conditions"></div>
       <blockquote class="quote">“${esc(item.text)}”</blockquote>` +
         samples
-          .map(([name, c, info], i) =>
+          .map(([name, c], i) =>
             line(
               track(
                 `mic_${cap.mic}_${i}_${cap.model}`,
@@ -588,11 +538,9 @@ export function bindPlayer(_node, signal) {
                 i < 2 ? item.source : models[cap.model],
               ),
               name,
-              info,
             ),
           )
-          .join("") +
-        `<p class="note">${esc(item.source)}</p>`;
+          .join("");
       modelSwitch("denoiseModelSwitch", cap.model, (key) => {
         cap.model = key;
         renderCapabilities();
@@ -614,17 +562,13 @@ export function bindPlayer(_node, signal) {
       panel.innerHTML = items
         .map((item) => {
           const ref = item.reference;
-          return `<div class="studio"><h3>${esc(item.variety)} · ${ref.duration_s} seconds</h3>
+          return `<div class="studio"><h3>${item.variety === "en-GB" ? "British" : "American"} English</h3>
         <blockquote class="quote">“${esc(item.text)}”</blockquote>
-        ${line(track(`ref_${item.id}`, ref, "Human reference", item.variety), "Human reference", `${item.source} · UTMOS ${ref.utmos.toFixed(2)}`)}
+        ${line(track(`ref_${item.id}`, ref, "Original speaker", item.variety), "Original speaker", `<small>${esc(item.source.replace("human reference ", ""))}</small>`)}
         ${pokka
           .map((key) => {
             const c = item.clips[key];
-            return line(
-              track(`clone_${item.id}_${key}`, c, models[key], item.variety),
-              models[key],
-              `UTMOS ${c.utmos.toFixed(2)} · Similarity ${c.spk_sim.toFixed(3)} · ${c.speed_xrt}× RT`,
-            );
+            return line(track(`clone_${item.id}_${key}`, c, models[key], item.variety), models[key]);
           })
           .join("")}</div>`;
         })
@@ -655,10 +599,9 @@ export function bindPlayer(_node, signal) {
     );
     $("bookReader").innerHTML = `
     <h3>${multiple ? "Moby-Dick — Opening paragraph" : esc(book.title)}</h3>
-    <p>${esc(book.author)} (${book.year}) · <a href="${esc(book.source_url)}">${esc(book.source)}</a></p>
+    <p>${esc(book.author)} (${book.year}) · <a href="${esc(book.source_url)}">${esc(book.source.replace(/ \(.*/, ""))}</a></p>
     ${multiple ? '<div id="mobyAbSwitch" class="switch" role="group" aria-label="Narrator model"></div>' : ""}
-    ${line(t, `${models[book.model]} · ${book.voice}`, `${book.word_count} words · ${book.num_chunks} chunks`)}
-    <small>${quality(book)} · ${book.ttfa_ms} ms · ${book.speed_xrt}× RT</small>
+    ${line(t, models[book.model])}
     <div class="prose" lang="${book.language}" tabindex="0" role="region" aria-label="Excerpt">
       ${book.text
         .split(/\n\n+/)
@@ -697,14 +640,9 @@ export function bindPlayer(_node, signal) {
     }
   }
 
-  async function init() {
+  function init() {
     setupControls();
     setupPlayback();
-    const response = await fetch("/manifest.json", { signal });
-    if (!response.ok) throw new Error(`Sample list returned ${response.status}`);
-    data = await response.json();
-    if (signal.aborted) return;
-    renderSampler();
     $("blindTestToggle").onchange = resetComparison;
     $("revealBlindBtn").onclick = () => {
       compare.revealed = true;
@@ -743,10 +681,5 @@ export function bindPlayer(_node, signal) {
   }
 
   signal.addEventListener("abort", () => playback.release());
-  init().catch((error) => {
-    if (signal.aborted) return;
-    console.error(error);
-    $("heroSampler").innerHTML =
-      '<p role="alert">Samples couldn’t load. <a href="">Reload to try again</a></p>';
-  });
+  init();
 }

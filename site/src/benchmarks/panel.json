@@ -5,14 +5,14 @@
     "params": 421,
     "langs": 25,
     "languageSource": "https://github.com/bgub/pokka",
-    "stress": 23,
+    "stress": 24,
     "groups": {
       "Numbers": 4,
       "Money": 4,
       "Time and dates": 4,
       "Units": 4,
       "Abbreviations": 4,
-      "Unusual spellings": 3
+      "Unusual spellings": 4
     },
     "engine": "Rust Metal \u00b7 Q8",
     "voice": "en-us-f2",
@@ -37,14 +37,14 @@
     "params": 91,
     "langs": 15,
     "languageSource": "https://github.com/bgub/pokka",
-    "stress": 23,
+    "stress": 24,
     "groups": {
       "Numbers": 4,
       "Money": 4,
       "Time and dates": 4,
       "Units": 4,
       "Abbreviations": 4,
-      "Unusual spellings": 3
+      "Unusual spellings": 4
     },
     "engine": "Rust Metal \u00b7 Q8",
     "voice": "en-us-f2",
@@ -133,14 +133,14 @@
     "params": 600,
     "langs": 10,
     "languageSource": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
-    "stress": 21,
+    "stress": 22,
     "groups": {
       "Numbers": 4,
       "Money": 4,
       "Time and dates": 4,
       "Units": 3,
       "Abbreviations": 4,
-      "Unusual spellings": 2
+      "Unusual spellings": 3
     },
     "engine": "MLX \u00b7 8-bit CustomVoice",
     "voice": "Ryan",
@@ -165,14 +165,14 @@
     "params": 80,
     "langs": 1,
     "languageSource": "https://huggingface.co/ekwek/Soprano-1.1-80M",
-    "stress": 17,
+    "stress": 18,
     "groups": {
       "Numbers": 2,
       "Money": 2,
       "Time and dates": 4,
       "Units": 2,
       "Abbreviations": 4,
-      "Unusual spellings": 3
+      "Unusual spellings": 4
     },
     "engine": "MLX \u00b7 BF16",
     "voice": "Default",
@@ -229,14 +229,14 @@
     "params": 15,
     "langs": 1,
     "languageSource": "https://github.com/Blaizzy/mlx-audio/blob/db4b2e73/mlx_audio/tts/models/kitten_tts/kitten_tts.py",
-    "stress": 19,
+    "stress": 20,
     "groups": {
       "Numbers": 2,
       "Money": 4,
       "Time and dates": 2,
       "Units": 4,
       "Abbreviations": 4,
-      "Unusual spellings": 3
+      "Unusual spellings": 4
     },
     "engine": "MLX \u00b7 v0.8",
     "voice": "Jasper",

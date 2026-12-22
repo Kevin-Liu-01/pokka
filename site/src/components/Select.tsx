@@ -27,7 +27,7 @@ export function Select({ id, label, value, items, onChange }: SelectProps) {
         mix={[select.trigger(), position.anchor()]}
         aria-label={label + ", " + items[value]}
       >
-        {items[value]}
+        <span>{items[value]}</span>
         <svg viewBox="0 0 20 20" aria-hidden="true">
           <path d="M5 8l5 5 5-5" />
         </svg>

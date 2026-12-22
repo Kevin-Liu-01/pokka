@@ -1,15 +1,15 @@
 import { createFileRoute } from "@tanstack/solid-router";
-import { Link } from "@bgub/fig-tanstack-router";
-import { bindReleaseCharts } from "../benchmarks/release.js";
 import styles from "../benchmarks.css?url";
+import { LanguageRows, Languages } from "../benchmarks/Languages";
 import {
-  Explorer,
+  Bars,
+  CompactMatrix,
+  EnglishRows,
+  HardwareRows,
+  Mismatches,
   PanelRows,
   StressRows,
-  HardwareRows,
-  CompactMatrix,
-  Mismatches,
-} from "../benchmarks/Explorer.jsx";
+} from "../benchmarks/Tables.jsx";
 
 export const Route = createFileRoute("/benchmarks")({
   component: Benchmarks,
@@ -19,138 +19,239 @@ export const Route = createFileRoute("/benchmarks")({
       {
         name: "description",
         content:
-          "Compare eight local speech models on English pronunciation, predicted naturalness, latency and memory. See Pokka hardware tests on M2 and M4 Pro.",
+          "Pokka’s accuracy in 24 languages, with samples in all 25, plus speed, latency and English quality against seven other local speech models.",
       },
     ],
     links: [{ rel: "stylesheet", href: styles, precedence: "page" }],
   }),
 });
+
 function Benchmarks() {
   return (
-    <>
-      <main bind={bindReleaseCharts}>
-        <section class="wrap bench-hero" id="panel">
-          <h1>Benchmarks</h1>
-          <div class="bench-intro">
-            <p>
-              Eight local speech models, 30 English sentences each. Timed on an Apple M4 Pro with 48 GB
-              of memory.
-            </p>
-          </div>
-          <div id="explorer">
-            <Explorer />
-            <div class="panel-files">
-              <details>
-                <summary>All results and test method</summary>
-                <div class="table-wrap" tabindex={0} role="region" aria-label="English model results">
-                  <table class="data-table">
-                    <thead>
-                      <tr>
-                        <th>Model / preset</th>
-                        <th>Params</th>
-                        <th>Languages</th>
-                        <th>UTMOS22</th>
-                        <th>WER</th>
-                        <th>Pronunciation</th>
-                        <th>Speed</th>
-                        <th>First audio</th>
-                        <th>P95</th>
-                        <th>Peak RAM</th>
-                        <th>Output</th>
-                      </tr>
-                    </thead>
-                    <tbody id="panelRows">
-                      <PanelRows />
-                    </tbody>
-                  </table>
-                </div>
-                <ul class="sources-list">
-                  <li>
-                    A model is on the Pareto frontier if no other visible model matches or beats both of
-                    its scores and beats at least one. The steps show the best observed Y value among
-                    models meeting each X threshold. A flat stretch means relaxing the threshold buys no
-                    improvement. The comparison uses point estimates.
-                  </li>
-                  <li>
-                    Language counts link to the published model or implementation. Pocket TTS counts
-                    separate language checkpoints. English accents count once. The pronunciation test
-                    uses 24 extra prompts.
-                  </li>
-                  <li>
-                    One preset per model, two warm-ups, then one pass over 30 short English sentences in
-                    a fresh process per model. M4 Pro, 48 GB. All runs include text processing. Model
-                    loading, disk writes and speaker playback are excluded. The separate release
-                    benchmarks below use different prompts and settings.
-                  </li>
-                  <li>
-                    Speed is the median of audio seconds divided by synthesis seconds per sentence. First
-                    audio measures time to the first nonempty PCM buffer. Single-buffer engines return
-                    the entire sentence. Streaming means multiple buffers in this test. The 95th
-                    percentile uses 30 observations.
-                  </li>
-                  <li>
-                    UTMOS22 Strong predicts naturalness on a 1–5 scale. We score each clip at 16 kHz and
-                    average across prompts. The 95% intervals resample sentences 10,000 times with
-                    replacement. They capture prompt variation for this voice only. No human ratings were
-                    collected.
-                  </li>
-                  <li>
-                    Word error rate (WER) counts insertions, substitutions and deletions from Whisper
-                    large-v3-turbo against 354 reference words. We ignore punctuation and case and treat
-                    “10” and “ten” alike. Recognition errors can affect the score. A single edit changes
-                    WER by 0.28 percentage points.
-                  </li>
-                  <li>
-                    Parameter counts use the model families’ nominal sizes. Components counted vary by
-                    publisher. Pokka reports the backbone, excluding its vocoder and voice encoder. Peak
-                    RSS measures resident process memory, including the runtime. GPU allocations may be
-                    missing.
-                  </li>
-                </ul>
-              </details>
-              <a href="/benchmarks/panel.zip" download>
-                Download CSV &amp; scripts
-              </a>
-            </div>
-          </div>
-        </section>
+    <main>
+      <section id="languages" class="wrap bench-hero">
+        <h1>
+          One model,
+          <br />
+          25 languages
+        </h1>
+        <p class="section-lead">
+          How clearly each model speaks, and how closely it matches the voice it clones. Pick a language
+          to listen.
+        </p>
+        <Languages />
+      </section>
 
-        <section id="pronunciation" class="wrap">
-          <h2>Pronunciation stress test</h2>
-          <p class="section-lead">
-            Each model read 24 extra sentences, including “The final reading was 0.006 volts.” Scores
-            count exact transcript matches, with four sentences per category.
-          </p>
-          <div
-            class="table-wrap"
-            tabindex={0}
-            role="region"
-            aria-label="Pronunciation matches by category"
-          >
-            <table class="data-table results">
-              <thead>
-                <tr>
-                  <th>Model</th>
-                  <th>Total</th>
-                  <th>Numbers</th>
-                  <th>Money</th>
-                  <th>Time and dates</th>
-                  <th>Units</th>
-                  <th>Abbreviations</th>
-                  <th>Unusual spellings</th>
-                </tr>
-              </thead>
-              <tbody id="stressRows">
-                <StressRows />
-              </tbody>
-            </table>
+      <section id="speed" class="wrap">
+        <h2>Speech starts in 11 milliseconds</h2>
+        <p class="section-lead">Eight local models, the same 30 English sentences, one M4 Pro.</p>
+        <div class="bar-charts">
+          <div>
+            <h3>Time to first audio</h3>
+            <p>Lower is better</p>
+            <Bars metric="ttfa" lowest />
           </div>
-          <p class="note">
-            Whisper transcribed each recording. We normalized spelling, dates, units and amounts and
-            accepted “key” for “quay.” The recognizer can introduce errors or miss a mispronunciation.
-          </p>
+          <div>
+            <h3>Speed vs. real time</h3>
+            <p>Higher is better</p>
+            <Bars metric="xrt" />
+          </div>
+        </div>
+        <p class="note">“Full sentence” models return nothing until the whole sentence is ready.</p>
+      </section>
+
+      <section id="cloning" class="wrap">
+        <h2>Voice cloning</h2>
+        <p class="section-lead">
+          400 English and Mandarin speakers. A voice match of 1 is identical to the original.
+        </p>
+        <div class="table-wrap" tabindex={0} role="region" aria-label="Voice cloning results">
+          <table class="data-table simple">
+            <thead>
+              <tr>
+                <th>Model</th>
+                <th class="num">Voice match, English</th>
+                <th class="num">Voice match, Mandarin</th>
+                <th class="num">English word errors</th>
+                <th class="num">Mandarin character errors</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="row-pokka">
+                <th scope="row">Pokka</th>
+                <td class="num best">0.931</td>
+                <td class="num best">0.937</td>
+                <td class="num best">1.40%</td>
+                <td class="num">2.65%</td>
+              </tr>
+              <tr class="row-pokka">
+                <th scope="row">Pokka Mini</th>
+                <td class="num">0.917</td>
+                <td class="num">0.930</td>
+                <td class="num">1.49%</td>
+                <td class="num">2.22%</td>
+              </tr>
+              <tr>
+                <th scope="row">Kokoro</th>
+                <td class="num">Can’t clone</td>
+                <td class="num">Can’t clone</td>
+                <td class="num">1.91%</td>
+                <td class="num best">1.70%</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="english" class="wrap">
+        <h2>English quality</h2>
+        <p class="section-lead">
+          Kokoro scores highest for naturalness. Both Pokka models match it on word errors.
+        </p>
+        <div class="table-wrap" tabindex={0} role="region" aria-label="English quality results">
+          <table class="data-table simple">
+            <thead>
+              <tr>
+                <th>Model</th>
+                <th class="num">Naturalness (UTMOS)</th>
+                <th class="num">Word errors</th>
+                <th class="num">Hard sentences</th>
+              </tr>
+            </thead>
+            <tbody>
+              <EnglishRows />
+            </tbody>
+          </table>
+        </div>
+        <p class="note">UTMOS predicts how listeners would rate the audio, from 1 to 5.</p>
+      </section>
+
+      <section id="full-results" class="wrap">
+        <h2>Full results</h2>
+        <p class="section-lead">
+          See <a href="https://github.com/bgub/pokka/blob/main/docs/benchmarks.md">the benchmark docs</a>{" "}
+          or{" "}
+          <a href="/benchmarks/panel.zip" download>
+            download the English data
+          </a>
+          .
+        </p>
+        <div class="disclosures">
           <details>
-            <summary>Sentences that differed</summary>
+            <summary>Every language</summary>
+            <div class="table-wrap" tabindex={0} role="region" aria-label="Results by language">
+              <table class="data-table minimax">
+                <thead>
+                  <tr>
+                    <th rowspan={2}>Language</th>
+                    <th colspan={5} scope="colgroup" class="num">
+                      Errors
+                    </th>
+                    <th colspan={4} scope="colgroup" class="num col-start">
+                      Voice match
+                    </th>
+                    <th colspan={6} scope="colgroup" class="num col-start">
+                      UTMOS
+                    </th>
+                  </tr>
+                  <tr>
+                    <th class="num">Pokka</th>
+                    <th class="num">Mini</th>
+                    <th class="num">Qwen3</th>
+                    <th class="num">Pocket</th>
+                    <th class="num">Kokoro</th>
+                    <th class="num col-start">Pokka</th>
+                    <th class="num">Mini</th>
+                    <th class="num">Qwen3</th>
+                    <th class="num">Pocket</th>
+                    <th class="num col-start">Pokka</th>
+                    <th class="num">Mini</th>
+                    <th class="num">Qwen3</th>
+                    <th class="num">Pocket</th>
+                    <th class="num">Kokoro</th>
+                    <th class="num">Native</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <LanguageRows />
+                </tbody>
+              </table>
+            </div>
+            <p class="note">
+              Twenty-one languages use 50 MiniMax prompts and one female reference speaker each. Every
+              model reads them three times, except Kokoro, which reads them once. Swedish, Urdu, Persian
+              and Bengali use 24 clips. Whisper large-v3-turbo transcribes most languages, with
+              paraformer-zh for Mandarin and SenseVoiceSmall for Cantonese. Bengali has no reliable
+              transcription baseline, so we don’t score its errors. Persian works in Pokka Mini but was
+              only tested in Pokka.
+            </p>
+            <p class="note">
+              A clip that runs into the length limit is scored by how long that limit is, so these
+              results leave such clips out. Counting them, Qwen3-TTS averages 11.92% errors across its
+              ten languages instead of 3.07%, and Pokka 3.33% instead of 3.20%. Qwen3-TTS 0.6B Base ran
+              at BF16 on an NVIDIA A100. The English tests below use its 8-bit CustomVoice version on the
+              M4 Pro.
+            </p>
+          </details>
+          <details>
+            <summary>All eight models in English</summary>
+            <div class="table-wrap" tabindex={0} role="region" aria-label="English model results">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Model / preset</th>
+                    <th>Params</th>
+                    <th>Languages</th>
+                    <th>UTMOS22</th>
+                    <th>WER</th>
+                    <th>Hard sentences</th>
+                    <th>Speed</th>
+                    <th>First audio</th>
+                    <th>P95</th>
+                    <th>Peak RAM</th>
+                    <th>Output</th>
+                  </tr>
+                </thead>
+                <tbody id="panelRows">
+                  <PanelRows />
+                </tbody>
+              </table>
+            </div>
+          </details>
+          <details>
+            <summary>Hard sentences by category</summary>
+            <div
+              class="table-wrap"
+              tabindex={0}
+              role="region"
+              aria-label="Pronunciation matches by category"
+            >
+              <table class="data-table results">
+                <thead>
+                  <tr>
+                    <th>Model</th>
+                    <th>Total</th>
+                    <th>Numbers</th>
+                    <th>Money</th>
+                    <th>Time and dates</th>
+                    <th>Units</th>
+                    <th>Abbreviations</th>
+                    <th>Unusual spellings</th>
+                  </tr>
+                </thead>
+                <tbody id="stressRows">
+                  <StressRows />
+                </tbody>
+              </table>
+            </div>
+            <p class="note">
+              Four sentences per category, counting exact transcript matches. Whisper can introduce
+              errors or miss a mispronunciation. We replaced one sentence after the first run because
+              Whisper misheard its ending, then reran all 24 on every model.
+            </p>
+          </details>
+          <details>
+            <summary>Hard sentences that differed</summary>
             <div class="table-wrap" tabindex={0} role="region" aria-label="All transcript differences">
               <table class="data-table differences">
                 <thead>
@@ -166,363 +267,113 @@ function Benchmarks() {
               </table>
             </div>
           </details>
-        </section>
-
-        <section id="hardware" class="wrap">
-          <h2>Hardware matrix</h2>
-          <p class="section-lead">
-            Pokka and Mini used the same Q8 bundles, English voice and 30 sentences on both machines.
-            Speed and first audio are medians.
-          </p>
-          <div class="table-wrap" tabindex={0} role="region" aria-label="Pokka hardware measurements">
-            <table class="data-table results">
-              <thead>
-                <tr>
-                  <th colspan={2} scope="colgroup">
-                    System
-                  </th>
-                  <th colspan={3} scope="colgroup">
-                    Pokka
-                  </th>
-                  <th colspan={3} scope="colgroup">
-                    Pokka Mini
-                  </th>
-                </tr>
-                <tr>
-                  <th>Device</th>
-                  <th>Backend</th>
-                  <th>Speed</th>
-                  <th>First audio</th>
-                  <th>Peak RAM</th>
-                  <th>Speed</th>
-                  <th>First audio</th>
-                  <th>Peak RAM</th>
-                </tr>
-              </thead>
-              <tbody id="hardwareRows">
-                <HardwareRows />
-              </tbody>
-            </table>
-          </div>
-          <table id="smallMatrix" class="data-table" aria-label="Pokka hardware measurements">
-            <thead>
-              <tr>
-                <th>Model</th>
-                <th>Speed</th>
-                <th>Start (ms)</th>
-                <th>RAM (MiB)</th>
-              </tr>
-            </thead>
-            <CompactMatrix />
-          </table>
-          <p class="note">
-            M4 Pro runs macOS with 48 GB. Native wgpu uses Metal under the hood. The M2 Air runs Arch
-            Linux with 24 GB. Its second run pins four workers to the performance cores. Peak RAM
-            measures process RSS and can omit GPU allocations.
-          </p>
-        </section>
-
-        <section id="local-speed" class="wrap">
-          <h2>Release speed tests</h2>
-          <p class="section-lead">
-            These earlier M4 Pro runs used five prompts and include the smaller web bundles.
-          </p>
-          <div class="chart-box">
-            <div class="split">
-              <div id="speedSwitch" class="switch" role="group" aria-label="Select speed metric"></div>
-            </div>
-            <div id="speedChart" class="bar-list"></div>
-            <p id="speedCaption" class="note"></p>
-          </div>
-
           <details>
-            <summary>Metal kernel measurements</summary>
-            <p class="note">
-              Pokka Q8 decodes a frame in 2,078 µs (189 GB/s) on the 16-core M4 Pro GPU. Voice encoding
-              takes 7.6 ms. The optional Q4 bundle is 312 MB and reached 31.2× real time with first audio
-              in 34.3 ms.
-            </p>
-          </details>
-        </section>
-
-        <section id="landscape" class="wrap">
-          <h2>Local models and hosted APIs</h2>
-          <p class="section-lead">
-            Local latency measures synthesis. Hosted latency includes the network. Published scores use
-            different hardware and test sets.
-          </p>
-          <div id="landscapeTabs" class="tabs" role="group" aria-label="Filter model category">
-            <button data-tier="all" aria-pressed="true">
-              All models (14)
-            </button>
-            <button data-tier="oss" aria-pressed="false">
-              Open models
-            </button>
-            <button data-tier="api" aria-pressed="false">
-              Pokka and APIs
-            </button>
-          </div>
-
-          <div class="table-wrap">
-            <table class="data-table">
+            <summary>Pokka on other hardware</summary>
+            <div
+              class="table-wrap hardware"
+              tabindex={0}
+              role="region"
+              aria-label="Pokka hardware measurements"
+            >
+              <table class="data-table results">
+                <thead>
+                  <tr>
+                    <th colspan={2} scope="colgroup">
+                      System
+                    </th>
+                    <th colspan={3} scope="colgroup">
+                      Pokka
+                    </th>
+                    <th colspan={3} scope="colgroup">
+                      Pokka Mini
+                    </th>
+                  </tr>
+                  <tr>
+                    <th>Device</th>
+                    <th>Backend</th>
+                    <th>Speed</th>
+                    <th>First audio</th>
+                    <th>Peak RAM</th>
+                    <th>Speed</th>
+                    <th>First audio</th>
+                    <th>Peak RAM</th>
+                  </tr>
+                </thead>
+                <tbody id="hardwareRows">
+                  <HardwareRows />
+                </tbody>
+              </table>
+            </div>
+            <table id="smallMatrix" class="data-table" aria-label="Pokka hardware measurements">
               <thead>
                 <tr>
                   <th>Model</th>
-                  <th>Category</th>
-                  <th>Source</th>
-                  <th>Languages</th>
-                  <th class="num">Size / Host</th>
-                  <th class="num">TTFA</th>
-                  <th class="num">Seed EN WER ↓</th>
-                  <th class="num">Seed ZH CER ↓</th>
-                  <th>Streaming / Cloning</th>
-                  <th>License</th>
-                  <th class="num">API Cost</th>
+                  <th>Speed</th>
+                  <th>Start (ms)</th>
+                  <th>RAM (MiB)</th>
                 </tr>
               </thead>
-              <tbody id="landscapeBody"></tbody>
+              <CompactMatrix />
             </table>
-          </div>
-          <p class="note">
-            *Kokoro needs separate language frontends. †We tested Kokoro with fixed voices. ‡Pocket TTS
-            reports a range across evaluations. Our Seed-TTS results use 200 prompts per language.
-            Published scores use the authors’ splits.
-          </p>
-        </section>
-
-        <section id="seed-quality" class="wrap">
-          <h2>Voice cloning and studio speech</h2>
-          <p class="section-lead">
-            Seed-TTS-Eval tests cloning with unseen speakers in English and Mandarin. The studio test
-            uses fixed English voices.
-          </p>
-          <div class="chart-box">
-            <div class="split">
-              <h3>Seed-TTS-Eval English WER (% ↓)</h3>
-              <small>Pokka and Kokoro measured locally, other results from published reports</small>
-            </div>
-            <div id="seedEnChart" class="bar-list"></div>
-          </div>
-
-          <div class="two-col">
-            <div>
-              <h3>English studio speech · 50 sentences</h3>
-              <div class="table-wrap">
-                <table class="data-table" style={{ minWidth: "460px" }}>
-                  <thead>
-                    <tr>
-                      <th>Model</th>
-                      <th class="num">All-50 WER</th>
-                      <th class="num">Clean-45</th>
-                      <th class="num">UTMOS22</th>
-                      <th class="num">HNR</th>
-                      <th class="num">Curv ↓</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr class="row-pokka">
-                      <td>
-                        Pokka (<code>pokka-q8</code>)
-                      </td>
-                      <td class="num">1.32%</td>
-                      <td class="num">0.81%</td>
-                      <td class="num best">4.325</td>
-                      <td class="num best">11.85 dB</td>
-                      <td class="num best">12.25 ¢</td>
-                    </tr>
-                    <tr class="row-pokka">
-                      <td>
-                        Pokka Mini (<code>pokka-mini-q8</code>)
-                      </td>
-                      <td class="num">1.20%</td>
-                      <td class="num best">0.54%</td>
-                      <td class="num">4.061</td>
-                      <td class="num">10.59 dB</td>
-                      <td class="num">15.46 ¢</td>
-                    </tr>
-                    <tr class="row-pokka">
-                      <td>
-                        Pokka Mini Web (<code>143 MB</code>)
-                      </td>
-                      <td class="num best">1.08%</td>
-                      <td class="num best">0.40%</td>
-                      <td class="num">4.027</td>
-                      <td class="num">10.55 dB</td>
-                      <td class="num">15.61 ¢</td>
-                    </tr>
-                    <tr>
-                      <td>Kokoro-82M (MLX BF16)</td>
-                      <td class="num best">0.84%</td>
-                      <td class="num">0.67%</td>
-                      <td class="num best">4.398</td>
-                      <td class="num best">11.96 dB</td>
-                      <td class="num">14.45 ¢</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <div>
-              <h3>Voice cloning · 200 clips per language</h3>
-              <div class="table-wrap">
-                <table class="data-table" style={{ minWidth: "460px" }}>
-                  <thead>
-                    <tr>
-                      <th>Model</th>
-                      <th class="num">EN WER</th>
-                      <th class="num">EN UTMOS</th>
-                      <th class="num">ZH CER</th>
-                      <th class="num">Mean SIM</th>
-                      <th class="num">Caps</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr class="row-pokka">
-                      <td>
-                        Pokka (<code>pokka-q8</code>)
-                      </td>
-                      <td class="num best">1.40%</td>
-                      <td class="num best">4.083</td>
-                      <td class="num">2.65%</td>
-                      <td class="num best">0.9338</td>
-                      <td class="num">1 (0 EN)</td>
-                    </tr>
-                    <tr class="row-pokka">
-                      <td>
-                        Pokka Mini (<code>pokka-mini-q8</code>)
-                      </td>
-                      <td class="num best">1.49%</td>
-                      <td class="num">3.882</td>
-                      <td class="num">2.22%</td>
-                      <td class="num">0.9238</td>
-                      <td class="num best">0</td>
-                    </tr>
-                    <tr>
-                      <td>Kokoro-82M (fixed voice)</td>
-                      <td class="num">1.91%</td>
-                      <td class="num">4.502</td>
-                      <td class="num best">1.70%</td>
-                      <td class="num">N/A</td>
-                      <td class="num">N/A</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-              <p class="note">
-                Reference Common Voice EN clips average <code>3.531</code> UTMOS22; Pokka lifts cloned
-                speech to <code>4.083</code> (<code>+0.552</code>) while preserving speaker identity (
-                <code>0.9305</code> EN / <code>0.9371</code> ZH WavLM SIM). <code>test-zh</code> is
-                scored with official Seed-TTS-Eval <code>paraformer-zh</code>.
-              </p>
-            </div>
-          </div>
-        </section>
-
-        <section id="multilingual" class="wrap">
-          <h2>21-language MiniMax zero-shot benchmark</h2>
-          <p class="section-lead">
-            Each language uses 50 clips with native reference voices. Pokka covered 21 languages and Mini
-            covered 14.
-          </p>
-          <div id="mmTabs" class="tabs" role="group" aria-label="Filter languages">
-            <button data-mm="all" aria-pressed="true">
-              All languages (21)
-            </button>
-            <button data-mm="shared-14" aria-pressed="false">
-              Shared with Mini (14)
-            </button>
-            <button data-mm="kokoro-8" aria-pressed="false">
-              Shared with Kokoro (8)
-            </button>
-            <button data-mm="flagship-7" aria-pressed="false">
-              Pokka only (7)
-            </button>
-          </div>
-
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Language</th>
-                  <th class="num">Pokka Err ↓</th>
-                  <th class="num">Pokka UTMOS</th>
-                  <th class="num">Pokka SIM</th>
-                  <th class="num">Mini Err ↓</th>
-                  <th class="num">Mini UTMOS</th>
-                  <th class="num">Mini SIM</th>
-                  <th class="num">GT Ref UTMOS</th>
-                </tr>
-              </thead>
-              <tbody id="minimaxBody"></tbody>
-            </table>
-          </div>
-          <p class="note">
-            *Mandarin (<code>zh</code>) is scored with official <code>funasr/paraformer-zh</code> (
-            <code>1.42%</code> Pokka, <code>0.75%</code> Mini) and Cantonese (<code>yue</code>) with{" "}
-            <code>FunAudioLLM/SenseVoiceSmall</code> (<code>language="yue"</code>: <code>2.06%</code> CER
-            / <code>1.29%</code> Jyutping PER after adding <code>normalize_yue</code> and the{" "}
-            <code>110</code>-token Cantonese chunk budget). On the remaining 4 Pokka languages outside
-            MiniMax (<code>N=24</code>, 0 caps): Swedish <code>0.00%</code> WER (<code>3.569</code>{" "}
-            UTMOS), Urdu <code>1.23%</code> (<code>3.554</code>), Persian <code>5.95%</code> (
-            <code>3.638</code>), Bengali <code>3.301</code> UTMOS / <code>0.9511</code> SIM. Native
-            non-English GT references average <code>2.640</code> UTMOS22; Pokka reaches{" "}
-            <code>3.172</code> while keeping <code>0.9539</code> speaker similarity.
-          </p>
-        </section>
-
-        <section id="methodology" class="wrap">
-          <h2>Methodology &amp; sources</h2>
-          <p class="section-lead">
-            Full raw tables and reproduction instructions live in{" "}
-            <a href="https://github.com/bgub/pokka/blob/main/docs/benchmarks.md">
-              <code>docs/benchmarks.md</code>
-            </a>
-            .
-          </p>
-          <ul class="sources-list">
-            <li>
-              <strong>Local hardware &amp; stack:</strong> Apple M4 Pro (16-core GPU, 48 GB), pure-Rust{" "}
-              <code>pokka._native</code> (<code>mimi_chunk_frames=4</code>, <code>temp=0.25</code>),
-              isolated subprocess timing. Scoring: <code>mlx-community/whisper-large-v3-turbo</code>{" "}
-              (general multilingual), <code>funasr/paraformer-zh</code> (Mandarin <code>zh</code>),{" "}
-              <code>FunAudioLLM/SenseVoiceSmall</code> (Cantonese <code>yue</code>),{" "}
-              <code>tarepan/SpeechMOS:v1.2.0</code> (UTMOS22-strong), Praat HNR &amp; pitch curvature,{" "}
-              <code>microsoft/wavlm-base-plus-sv</code> cosine similarity.
-            </li>
-            <li>
-              <strong>Qwen3-TTS &amp; MiniMax / Seed-TTS / F5-TTS:</strong> Qwen3-TTS Technical Report (
-              <a href="https://arxiv.org/abs/2601.15621">arXiv:2601.15621</a>) Seed-TTS test set tables.
-            </li>
-            <li>
-              <strong>Fun-CosyVoice 3 (0.5B RL):</strong> Alibaba Tongyi Lab official ModelScope /
-              CosyVoice 3 Seed-TTS evaluation tables.
-            </li>
-            <li>
-              <strong>VoxCPM2 (2B):</strong> OpenBMB VoxCPM2 technical report &amp; release benchmarks
-              (Apache-2.0, 30 languages).
-            </li>
-            <li>
-              <strong>Kyutai Pocket-TTS (100M) &amp; Chatterbox (0.5B):</strong> Official model cards and
-              MIT-licensed releases; Pocket-TTS CPU speed measured directly on our M4 Pro.
-            </li>
-            <li>
-              <strong>Frontier API latency &amp; pricing:</strong> ElevenLabs, Cartesia, and OpenAI
-              public pricing docs and third-party end-to-end streaming TTFA evaluations (Coval /
-              Artificial Analysis).
-            </li>
-          </ul>
-        </section>
-      </main>
-
-      <footer class="wrap split">
-        <span>Pokka 1.0 by Ben Gubler · Apache-2.0</span>
-        <Link to="/">Listening Room</Link>
-        <Link to="/demo">Live demo</Link>
-        <a href="https://github.com/bgub/pokka">GitHub</a>
-        <a href="https://huggingface.co/bgub/pokka">Hugging Face</a>
-        <a href="#top">Back to top</a>
-      </footer>
-    </>
+            <p class="note">
+              M4 Pro runs macOS with 48 GB. Native wgpu uses Metal under the hood. The M2 Air runs Arch
+              Linux with 24 GB. Its second run pins four workers to the performance cores. Peak RAM
+              measures process RSS and can omit GPU allocations.
+            </p>
+          </details>
+          <details>
+            <summary>How we tested</summary>
+            <ul class="sources-list">
+              <li>
+                The home page speeds (75× for Mini, 25× for Pokka) come from a separate release test with
+                five prompts on the same Mac. Pokka ran Q8 weights and Kokoro ran BF16.
+              </li>
+              <li>
+                Language counts link to the published model or implementation. Pocket TTS counts separate
+                language checkpoints. English accents count once. The hard-sentence test uses 24 extra
+                prompts.
+              </li>
+              <li>
+                One preset per model, two warm-ups, then one pass over 30 short English sentences in a
+                fresh process per model. M4 Pro, 48 GB. All runs include text processing. Model loading,
+                disk writes and speaker playback are excluded.
+              </li>
+              <li>
+                Speed is the median of audio seconds divided by synthesis seconds per sentence. First
+                audio measures time to the first nonempty PCM buffer. Single-buffer engines return the
+                entire sentence. Streaming means multiple buffers in this test. The 95th percentile uses
+                30 observations.
+              </li>
+              <li>
+                UTMOS22 Strong predicts naturalness on a 1–5 scale. We score each clip at 16 kHz and
+                average across prompts. The 95% intervals resample sentences 10,000 times with
+                replacement. They capture prompt variation for this voice only. No human ratings were
+                collected.
+              </li>
+              <li>
+                Word error rate (WER) counts insertions, substitutions and deletions from Whisper
+                large-v3-turbo against 354 reference words. We ignore punctuation and case and treat “10”
+                and “ten” alike. Recognition errors can affect the score. A single edit changes WER by
+                0.28 percentage points.
+              </li>
+              <li>
+                Parameter counts use the model families’ nominal sizes. Components counted vary by
+                publisher. Pokka reports the backbone, excluding its vocoder and voice encoder. Peak RSS
+                measures resident process memory, including the runtime. GPU allocations may be missing.
+              </li>
+              <li>
+                <strong>Local hardware &amp; stack:</strong> Apple M4 Pro (16-core GPU, 48 GB), pure-Rust{" "}
+                <code>pokka._native</code> (<code>mimi_chunk_frames=4</code>, <code>temp=0.25</code>),
+                isolated subprocess timing. Scoring: <code>mlx-community/whisper-large-v3-turbo</code>{" "}
+                (general multilingual), <code>funasr/paraformer-zh</code> (Mandarin <code>zh</code>),{" "}
+                <code>FunAudioLLM/SenseVoiceSmall</code> (Cantonese <code>yue</code>),{" "}
+                <code>tarepan/SpeechMOS:v1.2.0</code> (UTMOS22-strong), Praat HNR &amp; pitch curvature,{" "}
+                <code>microsoft/wavlm-base-plus-sv</code> cosine similarity.
+              </li>
+            </ul>
+          </details>
+        </div>
+      </section>
+    </main>
   );
 }

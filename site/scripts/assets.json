@@ -17,7 +17,7 @@
   "audiobooks/es_don_quijote_pokka_421m.wav": "47a45edc74a938be7cb566a5d7e72fba05ac1bfc4ee4ed77a55968fdffb45020",
   "audiobooks/fr_les_miserables_pokka_421m.mp3": "75b7f2044b7e57921add8d29c5d742c6cfc659b3a3b03ee4099eea865736b38c",
   "audiobooks/fr_les_miserables_pokka_421m.wav": "c817dcb3ebbecb5a2a7d70e8640e8497687781c4589be71e02989f7efbcf57ec",
-  "benchmarks/panel.zip": "be8fc8ffe9836173121fea1b812c981391ab0891ae367b5d923c42ac26ff5997",
+  "benchmarks/panel.zip": "d307ae7d68649287d804ca7b0175fb34a939bf3d28aaaa775dd5dceb8c021965",
   "capabilities/cross-lingual/en_gb_f_de_pokka_421m.mp3": "bfac28fac81bd09c753f44cab1e7420a84d189dff0db57567b4cec18c3f80437",
   "capabilities/cross-lingual/en_gb_f_de_pokka_421m.wav": "82e186d506a136956fcee70426eecbe55e7b07c0e29faf86df4e50ab1aee7a63",
   "capabilities/cross-lingual/en_gb_f_en_pokka_421m.mp3": "39840b0bfdfcd6d442bdc9736dbfb12c1e694d9d5cabb64b05fd16dd90a39fbf",
@@ -219,6 +219,5 @@
   "languages/mini-12l/uk.mp3": "379a54336ef2233034c9b4c631fa1280985309a4c695b014ed8485f5a8fe6c46",
   "languages/mini-12l/uk.wav": "00ddbb56eb4405768a8d6c54ae8237aa3de8b117be45bbbd2a1fb0314cc5a1c9",
   "languages/mini-12l/zh.mp3": "0bd4f26078247561588005265227a56463c4b3d6c12f027377c8f4b0607d1ad5",
-  "languages/mini-12l/zh.wav": "5315318d3f59a9fdc9a768831840b6b5ddc8128126049e2e79a3ccebe1d82890",
-  "manifest.json": "ed0950d21533189598e49be8efa9fa4fa9271f36e06d740992894cf2fc7baf45"
+  "languages/mini-12l/zh.wav": "5315318d3f59a9fdc9a768831840b6b5ddc8128126049e2e79a3ccebe1d82890"
 }

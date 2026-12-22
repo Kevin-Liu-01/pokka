@@ -36,7 +36,8 @@ p { max-width: 70ch; color: var(--text); text-wrap: pretty }
 h1, h2, h3 { font: 400 3.5rem/1.06 var(--serif); letter-spacing: -.025em; text-wrap: balance }
 h1 { font-size: clamp(4.5rem, 7vw, 6rem); line-height: .99 }
 h3 { font-size: 2.25rem }
-h4, strong { font-size: 1rem; font-weight: 600 }
+h4 { font-size: 1rem }
+h4, strong { font-weight: 600 }
 small, .note, footer, dt { color: var(--muted); font-size: .875rem }
 small { display: block }
 button svg, .button svg, .link svg, #dockDownload svg {
@@ -76,17 +77,22 @@ main > section { padding-block: 72px; border-bottom: 1px solid var(--line) }
 .models tbody th { font-weight: 600 }
 .models td:nth-child(3) { color: var(--accent); font-weight: 600 }
 #timing { font-size: .8125rem }
-.footprint { margin-top: 36px }
-.footprint p { margin-top: 12px; max-width: 84ch }
 .actions { margin: 24px 0 12px; gap: 24px }
 .actions .button { min-height: 48px }
+.hero-sponsor { margin-top: 16px }
+.hero-sponsor .sponsor {
+  display: inline-flex; align-items: center; gap: 4px; vertical-align: middle;
+  color: var(--ink); font-weight: 600; text-decoration: none; transition: color .15s;
+}
+.hero-sponsor .arrow { width: 12px; height: 12px; margin-left: 2px; fill: none; stroke: currentColor; stroke-width: 2 }
+.hero-sponsor .sponsor:hover { color: var(--accent) }
 #heroSampler, #playerDock, .code {
   background: var(--ink); color: var(--paper); --muted: #c1c2b9;
 }
 #heroSampler { padding: 24px 28px 12px; border-radius: 16px; min-width: 0 }
 #heroSampler :focus-visible, #playerDock :focus-visible, .code :focus-visible { outline-color: var(--signal) }
 #preview { padding: 0 4px 16px }
-.scale { display: flex; justify-content: space-between; padding-top: 8px; font: .8125rem var(--mono); color: var(--muted) }
+.scale { display: flex; justify-content: space-between; padding-top: 8px; font-size: .8125rem; color: var(--muted) }
 .sampler-row {
   display: grid; grid-template-columns: 36px 1.2fr 1fr auto; gap: 16px; align-items: center;
   width: 100%; min-height: 60px; text-align: start; border-top: 1px solid #41423d;
@@ -105,7 +111,7 @@ main > section { padding-block: 72px; border-bottom: 1px solid var(--line) }
 
 /* Native range inputs sit over the measured waveforms. */
 .player { display: grid; grid-template-columns: 44px 1fr auto; gap: 16px; align-items: center; min-width: 0 }
-.time, .timeline { font: .8125rem var(--mono) }
+.time, .timeline { font-size: .8125rem }
 .is-playing .play-btn { background: var(--accent) }
 .wave {
   --progress: 0%; --peak: #85877d; --played: var(--accent);
@@ -130,9 +136,9 @@ input[type=range] { appearance: none; background: transparent; cursor: pointer; 
 .blind { cursor: pointer; font-size: .9375rem; gap: 8px; min-height: 44px }
 .blind input { width: 18px; height: 18px; cursor: pointer }
 .tabs, .switch { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 28px }
-.tabs { margin-top: 24px; border-bottom: 1px solid var(--line) }
+.tabs { margin-top: 24px; box-shadow: inset 0 -1px var(--line) }
 .tabs button, .switch button { color: var(--muted); font-size: .9375rem; font-weight: 500 }
-.tabs button { border-bottom: 2px solid transparent; margin-bottom: -1px }
+.tabs button { border-bottom: 2px solid transparent }
 .tabs [aria-pressed=true] { color: var(--accent); border-color: currentColor }
 .tabs button:hover, .switch button:hover { color: var(--ink) }
 .switch { gap: 4px; background: var(--soft); border-radius: 8px; padding: 4px; width: fit-content }
@@ -143,27 +149,26 @@ input[type=range] { appearance: none; background: transparent; cursor: pointer; 
   border-top: 1px solid var(--line); display: grid; gap: 32px;
   align-items: center; padding: 20px 0;
 }
-.comparison { grid-template-columns: 160px 1fr 42% }
-.blind-row { grid-template-columns: 160px 1fr }
+.comparison { grid-template-columns: 200px 1fr }
 .line { grid-template-columns: 1fr 44% }
-.line p { margin: 4px 0 8px }
-.line small { margin-top: 4px }
+.line p { margin-top: 4px }
 dl { display: grid; grid-template-columns: 1fr .9fr 1.4fr .85fr; text-align: end }
-dd { font: .9375rem var(--mono); margin-top: 4px }
+dd { font-size: .9375rem; margin-top: 4px }
 .note { margin-top: 16px; max-width: 85ch }
 .bench { margin-top: 48px; background: var(--soft); padding: 32px; border-radius: 12px }
-.bench .switch { background: var(--paper); margin: 20px 0 24px }
-.charts, .specs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 56px }
+.charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 56px }
+.bench .charts { margin-top: 20px }
 .charts h4 { margin-bottom: 12px }
 .measurement { display: grid; grid-template-columns: 124px 1fr 76px; gap: 8px; align-items: center; font-size: .875rem; min-height: 32px }
-.measurement div { background: #dcded5; height: 8px }
+.measurement div { background: #dcded5; height: 10px; border-radius: 3px; overflow: hidden }
 .measurement i { display: block; background: var(--accent); height: 100% }
 .measurement:last-child i { background: #73756e }
-.measurement span:last-child { font: .8125rem var(--mono); text-align: end }
+.measurement span:last-child { font-size: .8125rem; text-align: end }
 
 /* Languages, cloning and reading */
 h2 + p, h3 + p { margin-top: 12px }
-#languages > .split:first-of-type { align-items: end }
+#languages > .split:first-of-type { align-items: end; gap: 32px }
+#langFilters { flex: 1 }
 #langSearch { border-radius: 8px; border: 1px solid #91938a; padding: 8px 12px; min-height: 44px; background: transparent; width: 240px }
 #langSearch::placeholder { color: var(--muted) }
 .library, .books { display: grid; grid-template-columns: 36% 1fr; gap: 56px; margin-top: 32px; align-items: start }
@@ -186,20 +191,23 @@ h2 + p, h3 + p { margin-top: 12px }
 .studio + .studio { margin-top: 40px }
 .books { grid-template-columns: 30% 1fr }
 #bookList button { min-height: 52px }
-.prose { margin-top: 24px; padding-right: 20px; font: 1.125rem/1.7 Georgia, serif; max-height: 352px; overflow-y: auto }
+.prose { margin-top: 24px; padding-right: 20px; font: 1.125rem/1.7 Georgia, serif; max-height: 240px; overflow-y: auto }
 .prose p { white-space: pre-line; margin-bottom: 1em }
 
 /* Quickstart and dock */
 .code { border-radius: 12px; margin-top: 20px }
 .code .split { padding: 4px 24px; border-bottom: 1px solid #41423d; font-size: .875rem; color: var(--muted) }
+.comment { color: #a3a59b }
 .code button:hover { color: var(--signal) }
 pre { padding: 20px 24px; overflow: auto }
 code { font: .875rem/1.7 var(--mono) }
-.code + h3 { margin-top: 48px }
-.specs { margin: 24px 0 }
-.specs h4 + p { margin: 4px 0 12px; color: var(--accent) }
-footer { padding: 32px 0 120px }
+footer { padding: 32px 0 56px }
+body:has(#playerDock:not([hidden])) > footer { padding-bottom: 152px }
 footer span { margin-right: auto }
+@media (max-width: 1000px) {
+  footer.split { gap: 8px 20px; justify-content: flex-start }
+  footer span { width: 100% }
+}
 #playerDock { position: fixed; inset: auto 0 0; z-index: 6; padding-bottom: env(safe-area-inset-bottom) }
 .dock { display: grid; grid-template-columns: 44px 28% 1fr 56px 44px 44px; gap: 12px; align-items: center; padding: 16px 0 }
 .dock-info, .timeline { min-width: 0 }
@@ -219,8 +227,7 @@ footer span { margin-right: auto }
   h1 { font-size: 7.3vw }
   .sampler-row { gap: 12px; font-size: .9375rem }
   nav { gap: 20px }
-  .comparison { gap: 20px; grid-template-columns: 140px 1fr 42% }
-  .comparison.blind-row { grid-template-columns: 140px 1fr }
+  .comparison { gap: 20px; grid-template-columns: 160px 1fr }
   .bench { padding: 24px }
   #langGrid { grid-template-columns: 1fr }
 }
@@ -248,27 +255,31 @@ footer span { margin-right: auto }
 @media (max-width: 760px) {
   .wrap { width: calc(100% - 40px) }
   main > section { padding-block: 44px }
-  .hero { grid-template-columns: 1fr; gap: 28px; padding-top: 36px }
+  /* Put the player straight after the pitch, ahead of the figures. */
+  .hero { display: flex; flex-direction: column; align-items: stretch; gap: 0; padding-top: 36px }
+  .intro { display: contents }
+  .intro > :is(.models, small) { order: 2 }
+  #heroSampler { order: 1; margin-top: 12px }
+  .hero .models { margin-top: 32px }
   h1 { font-size: clamp(3.25rem, 15vw, 5rem) }
   h2 { font-size: 2.625rem }
   h3 { font-size: 2rem }
   .intro p { margin-top: 16px }
-  .actions { margin: 20px 0 8px; gap: 20px }
-  .actions .button { min-height: 44px; padding: 0 16px }
+  .actions { margin: 20px 0 8px; gap: 4px 20px }
+  .actions .button { min-height: 48px; flex: 1 0 100% }
   .intro small { font-size: .8125rem }
-  .line, .specs, .library, .books { grid-template-columns: 1fr }
+  .line, .library, .books { grid-template-columns: 1fr }
   .line { gap: 12px }
   .library, .books { gap: 24px; margin-top: 20px }
   #langGrid { grid-template-columns: 1fr 1fr; max-height: 208px }
   #bookList { max-height: 184px; overflow-y: auto }
   #bookList button { min-height: 44px }
-  .tabs { gap: 0 20px; margin-top: 16px }
-  .tabs button { font-size: .875rem }
+  .tabs { gap: 0 20px; margin-top: 16px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none }
+  .tabs button { font-size: .875rem; flex: none; white-space: nowrap }
+  #langFilters { flex: 1 0 100% }
   .quote { font-size: 1.625rem; margin: 20px 0 }
-  .specs { gap: 24px }
   #langSearch { width: 100% }
   .split { gap: 12px }
-  footer span { width: 100% }
   .bench { padding: 20px; margin-top: 32px }
   .measurement { grid-template-columns: 108px 1fr 68px; font-size: .8125rem }
   .switch button { padding: 0 8px; min-height: 40px; font-size: .8125rem }
@@ -285,7 +296,7 @@ footer span { margin-right: auto }
   #preview { padding-bottom: 12px }
   #preview .wave { height: 72px }
   #heroSampler { padding-block: 16px 8px }
-  .comparison, .comparison.blind-row { grid-template-columns: 1fr; gap: 12px }
+  .comparison { grid-template-columns: 1fr; gap: 12px }
   .comparison > div:first-child { display: flex; align-items: center; justify-content: space-between }
   .comparison small, dt { font-size: .8125rem }
   dd { font-size: .875rem }
@@ -321,6 +332,7 @@ footer span { margin-right: auto }
   padding: 8px 12px; min-height: 40px; cursor:pointer; font-size:.9375rem; font-weight:500;
 }
 .trigger { text-align:left; width:100%; border-radius: 6px; border:1px solid #bdbeb3 }
+.trigger span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .trigger:hover, .trigger[aria-expanded=true] { border-color:var(--text) }
 .select svg { width:16px; height:16px; flex:none; stroke:currentColor; stroke-width:1.6; fill:none; stroke-linecap:round; stroke-linejoin:round }
 .choices {
