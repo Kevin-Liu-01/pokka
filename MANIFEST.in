@@ -1,4 +1,4 @@
-recursive-include rust Cargo.toml Cargo.lock *.rs *.wgsl *.metal
+recursive-include rust Cargo.toml Cargo.lock *.rs *.wgsl *.metal *.ptx.gz *.cu *.cuh *.sh
 prune rust/target
 recursive-include rust/pokka-core/data *.json.gz *.py
 include tests/fixtures/frontend_v5.json

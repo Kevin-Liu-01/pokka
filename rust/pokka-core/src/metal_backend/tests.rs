@@ -449,6 +449,7 @@ pub(crate) fn synthetic_model(
         vocos,
         voices_registry: None,
         preset_voices: HashMap::new(),
+        workspace: Default::default(),
     }
 }
 

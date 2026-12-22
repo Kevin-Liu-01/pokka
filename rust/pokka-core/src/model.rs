@@ -2,10 +2,11 @@ use crate::config::{BundleConfig, VoicesRegistry};
 use crate::flow::{FlowNet, FlowScratch};
 use crate::ops::{rms_norm, QLinear};
 use crate::safetensors::SafeTensors;
-use crate::transformer::{KvCache, StepScratch, V4Transformer};
-use crate::vocos::CausalVocos;
+use crate::transformer::{KvCache, PrefillScratch, StepScratch, V4Transformer};
+use crate::vocos::{CausalVocos, VocosState};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Mutex;
 
 pub use crate::sampling::SimpleRng;
 
@@ -100,6 +101,92 @@ pub struct GenStats {
     pub vocos_ms_per_step: f64,
 }
 
+/// Reusable per-utterance CPU workspace to avoid repeated KV-cache / scratch page faults.
+pub(crate) struct InferenceWorkspace {
+    prefix: Vec<f32>,
+    cache: KvCache,
+    prefill_sc: PrefillScratch,
+    vocos_state: VocosState,
+    step_sc: StepScratch,
+    flow_sc: FlowScratch,
+    prev: Vec<f32>,
+    x_cur: Vec<f32>,
+    h_norm: Vec<f32>,
+    z_vec: Vec<f32>,
+    noise: Vec<f32>,
+    next_lat: Vec<f32>,
+    denorm_buf: Vec<f32>,
+}
+
+impl InferenceWorkspace {
+    fn new(model: &PokkaModel, init_cap: usize) -> Self {
+        let arch = &model.config.arch;
+        Self {
+            prefix: Vec::new(),
+            cache: KvCache::new(
+                arch.num_layers,
+                arch.num_kv_heads,
+                arch.head_dim(),
+                init_cap,
+            ),
+            prefill_sc: PrefillScratch::default(),
+            vocos_state: model.vocos.new_state(),
+            step_sc: StepScratch::new(arch),
+            flow_sc: FlowScratch::new(&model.flow_net),
+            prev: vec![0.0f32; arch.ldim()],
+            x_cur: vec![0.0f32; arch.d_model],
+            h_norm: vec![0.0f32; arch.d_model],
+            z_vec: vec![0.0f32; arch.cond_dim()],
+            noise: vec![0.0f32; arch.ldim()],
+            next_lat: vec![0.0f32; arch.ldim()],
+            denorm_buf: Vec::new(),
+        }
+    }
+}
+
+struct WorkspaceGuard<'a> {
+    slot: &'a Mutex<Option<InferenceWorkspace>>,
+    ws: Option<InferenceWorkspace>,
+}
+
+impl Drop for WorkspaceGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(ws) = self.ws.take() {
+            // Keep cached workspace bounded so an outlier long prompt never pins excessive RSS.
+            if ws.cache.capacity <= 1024 && ws.prefill_sc.peak_tokens() <= 512 {
+                if let Ok(mut guard) = self.slot.lock() {
+                    if guard.is_none() {
+                        *guard = Some(ws);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Matches `StreamSilenceTrimmer::THR` (0.005 RMS over 10 ms / 240-sample hops).
+pub(crate) fn has_speech_energy(pcm: &[f32]) -> bool {
+    const HOP: usize = 240;
+    const THR_SQ: f32 = 0.005 * 0.005;
+    if pcm.is_empty() {
+        return false;
+    }
+    let n_frames = pcm.len() / HOP;
+    if n_frames > 0 {
+        for f in 0..n_frames {
+            let sl = &pcm[f * HOP..(f + 1) * HOP];
+            let ss: f32 = sl.iter().map(|&x| x * x).sum();
+            if ss > THR_SQ * (HOP as f32) {
+                return true;
+            }
+        }
+        false
+    } else {
+        let ss: f32 = pcm.iter().map(|&x| x * x).sum();
+        ss > THR_SQ * (pcm.len() as f32)
+    }
+}
+
 pub struct PokkaModel {
     pub config: BundleConfig,
     /// Token embedding table stored as IEEE-754 `f16` bit patterns (`[embed_rows * d_model]`).
@@ -119,6 +206,7 @@ pub struct PokkaModel {
     pub vocos: CausalVocos,
     pub voices_registry: Option<VoicesRegistry>,
     pub preset_voices: HashMap<String, (usize, Vec<f32>)>,
+    pub(crate) workspace: Mutex<Option<InferenceWorkspace>>,
 }
 
 impl PokkaModel {
@@ -172,6 +260,7 @@ impl PokkaModel {
             vocos,
             voices_registry: None,
             preset_voices: HashMap::new(),
+            workspace: Mutex::new(None),
         })
     }
 
@@ -305,14 +394,37 @@ impl PokkaModel {
         F: FnMut(&[f32]) -> bool,
     {
         let d_model = self.config.arch.d_model;
-        let cond_dim = self.config.arch.cond_dim();
         let ldim = self.config.arch.ldim();
         let p_c = 1 + voice_frames + token_ids.len();
 
         let t_start = Timer::new();
 
+        let init_cap = if p_c + 64 <= 256 {
+            256
+        } else {
+            p_c.next_multiple_of(256)
+        };
+        let mut ws_guard = WorkspaceGuard {
+            slot: &self.workspace,
+            ws: Some(
+                self.workspace
+                    .lock()
+                    .ok()
+                    .and_then(|mut slot| slot.take())
+                    .unwrap_or_else(|| InferenceWorkspace::new(self, init_cap)),
+            ),
+        };
+        let ws = ws_guard.ws.as_mut().unwrap();
+        ws.cache.clear();
+        ws.vocos_state.reset();
+        ws.denorm_buf.clear();
+
         // Build cond_prefix = [bos_before_voice, voice @ speaker_proj.T, tok_emb]
-        let mut prefix = vec![0.0f32; p_c * d_model];
+        let prefix_len = p_c * d_model;
+        if ws.prefix.len() < prefix_len {
+            ws.prefix.resize(prefix_len, 0.0);
+        }
+        let prefix = &mut ws.prefix[..prefix_len];
         prefix[0..d_model].copy_from_slice(&self.bos_before_voice[..d_model]);
         self.speaker_proj.matmul_rows(
             voice_latents,
@@ -331,35 +443,20 @@ impl PokkaModel {
             }
         }
 
-        let init_cap = if p_c + 64 <= 256 {
-            256
-        } else {
-            p_c.next_multiple_of(256)
-        };
-        let mut cache = KvCache::new(
-            self.config.arch.num_layers,
-            self.config.arch.num_kv_heads,
-            self.config.arch.head_dim(),
-            init_cap,
+        self.transformer.prefill_with_scratch(
+            prefix,
+            p_c,
+            &mut ws.cache,
+            self.config.arch.prefix_lm,
+            &mut ws.prefill_sc,
         );
-        self.transformer
-            .prefill(&mut prefix, p_c, &mut cache, self.config.arch.prefix_lm);
 
         let prefill_ms = t_start.ms();
 
-        let mut vocos_state = self.vocos.new_state();
-        let mut step_sc = StepScratch::new(&self.config.arch);
-        let mut flow_sc = FlowScratch::new(&self.flow_net);
         let mut rng = SimpleRng::new(params.seed);
 
-        let mut prev = self.bos_emb.clone();
-        let mut x_cur = vec![0.0f32; d_model];
-        let mut h_norm = vec![0.0f32; d_model];
-        let mut z_vec = vec![0.0f32; cond_dim];
+        ws.prev.copy_from_slice(&self.bos_emb);
         let mut eos_out = [0.0f32; 1];
-        let mut noise = vec![0.0f32; ldim];
-        let mut next_lat = vec![0.0f32; ldim];
-        let mut denorm_buf: Vec<f32> = Vec::new();
         let mut buffered_frames: usize = 0;
 
         let std_dev = params.temp.max(0.0).sqrt();
@@ -369,11 +466,13 @@ impl PokkaModel {
         } else {
             1
         };
+        let max_onset_step = prime_frames + 8;
 
         let mut eos_trigger: Option<usize> = None;
         let mut steps_done = 0usize;
         let mut total_samples = 0usize;
         let mut first_emitted = false;
+        let mut speech_started = false;
         let mut ttfa_ms = 0.0f64;
         let mut decode_ms = 0.0f64;
         let mut vocos_ms = 0.0f64;
@@ -387,31 +486,31 @@ impl PokkaModel {
 
             if let Some(src) = noise_override.and_then(|ov| ov.get(step * ldim..(step + 1) * ldim))
             {
-                noise.copy_from_slice(src);
+                ws.noise.copy_from_slice(src);
             } else {
-                rng.fill_normal(&mut noise, std_dev);
+                rng.fill_normal(&mut ws.noise, std_dev);
             }
 
             let t_d = Timer::new();
 
-            self.input_linear.matvec(&prev, &mut x_cur);
+            self.input_linear.matvec(&ws.prev, &mut ws.x_cur);
             self.transformer
-                .step_b1(&mut x_cur, &mut cache, &mut step_sc);
-            rms_norm(&x_cur, &self.out_norm, 1e-6, &mut h_norm);
+                .step_b1(&mut ws.x_cur, &mut ws.cache, &mut ws.step_sc);
+            rms_norm(&ws.x_cur, &self.out_norm, 1e-6, &mut ws.h_norm);
             if let Some(zp) = &self.z_proj {
-                zp.matvec(&h_norm, &mut z_vec);
+                zp.matvec(&ws.h_norm, &mut ws.z_vec);
             } else {
-                z_vec.copy_from_slice(&h_norm);
+                ws.z_vec.copy_from_slice(&ws.h_norm);
             }
-            self.out_eos.matvec(&z_vec, &mut eos_out);
+            self.out_eos.matvec(&ws.z_vec, &mut eos_out);
             let eos_logit = eos_out[0];
             self.flow_net
-                .step_1(&z_vec, &noise, &mut flow_sc, &mut next_lat);
+                .step_1(&ws.z_vec, &ws.noise, &mut ws.flow_sc, &mut ws.next_lat);
 
             decode_ms += t_d.ms();
 
             steps_done += 1;
-            prev.copy_from_slice(&next_lat);
+            ws.prev.copy_from_slice(&ws.next_lat);
 
             if eos_trigger.is_none()
                 && step >= params.min_steps_before_eos
@@ -421,8 +520,8 @@ impl PokkaModel {
             }
 
             // Denormalize and push into Vocos buffer
-            denorm_buf.extend(
-                next_lat
+            ws.denorm_buf.extend(
+                ws.next_lat
                     .iter()
                     .zip(&self.emb_std)
                     .zip(&self.emb_mean)
@@ -430,14 +529,22 @@ impl PokkaModel {
             );
             buffered_frames += 1;
 
-            let want_flush = (!first_emitted && buffered_frames >= prime_frames)
-                || (first_emitted && buffered_frames >= chunk_sz);
+            // Keep flushing 1 frame at a time after priming until speech onset passes
+            // `StreamSilenceTrimmer::THR`, preventing a chunk_sz-frame TTFA cliff when
+            // frame 0 starts with quiet silence.
+            let want_flush = if !first_emitted {
+                buffered_frames >= prime_frames
+            } else if !speech_started {
+                buffered_frames >= 1
+            } else {
+                buffered_frames >= chunk_sz
+            };
             if want_flush {
                 let t_v = Timer::new();
-                let pcm = self
-                    .vocos
-                    .decode_step(&denorm_buf, buffered_frames, &mut vocos_state);
-                denorm_buf.clear();
+                let pcm =
+                    self.vocos
+                        .decode_step(&ws.denorm_buf, buffered_frames, &mut ws.vocos_state);
+                ws.denorm_buf.clear();
                 buffered_frames = 0;
                 vocos_ms += t_v.ms();
 
@@ -445,6 +552,10 @@ impl PokkaModel {
                     if !first_emitted {
                         first_emitted = true;
                         ttfa_ms = t_start.ms();
+                    }
+                    if !speech_started && (has_speech_energy(&pcm) || steps_done >= max_onset_step)
+                    {
+                        speech_started = true;
                     }
                     total_samples += pcm.len();
                     if !on_chunk(&pcm) {
@@ -459,7 +570,7 @@ impl PokkaModel {
             let t_v = Timer::new();
             let pcm = self
                 .vocos
-                .decode_step(&denorm_buf, buffered_frames, &mut vocos_state);
+                .decode_step(&ws.denorm_buf, buffered_frames, &mut ws.vocos_state);
             vocos_ms += t_v.ms();
             if !pcm.is_empty() {
                 if !first_emitted {
@@ -471,7 +582,7 @@ impl PokkaModel {
         }
         {
             let t_v = Timer::new();
-            let tail = self.vocos.flush(&mut vocos_state);
+            let tail = self.vocos.flush(&mut ws.vocos_state);
             vocos_ms += t_v.ms();
             if !tail.is_empty() {
                 total_samples += tail.len();
@@ -520,5 +631,22 @@ impl PokkaModel {
             },
         );
         (wav, stats)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speech_energy_matches_trimmer_threshold() {
+        assert!(!has_speech_energy(&[]));
+        assert!(!has_speech_energy(&vec![0.0; 1920]));
+        assert!(!has_speech_energy(&vec![0.004; 1920]));
+        let mut loud_tail = vec![0.0; 1920];
+        loud_tail[1680..1920].fill(0.01);
+        assert!(has_speech_energy(&loud_tail));
+        assert!(has_speech_energy(&vec![0.01; 100]));
+        assert!(!has_speech_energy(&vec![0.004; 100]));
     }
 }

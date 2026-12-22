@@ -27,3 +27,14 @@ pub use wgpu_backend::WgpuEngine;
 mod metal_backend;
 #[cfg(all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"))]
 pub use metal_backend::MetalEngine;
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub(crate) mod cuda_backend;
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub use cuda_backend::CudaEngine;

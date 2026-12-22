@@ -34,7 +34,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
         eprintln!(
-            "Usage: pokka-cli <bundle_dir> <tokens_comma_sep> [--voice en-us-f] [--gpu | --wgpu | --metal] [--q8-flow] [--out out.wav] [--noise-f32-file path] [--dump-f32 path] [--runs 3]"
+            "Usage: pokka-cli <bundle_dir> <tokens_comma_sep> [--voice en-us-f] [--gpu | --wgpu | --metal | --cuda] [--q8-flow] [--out out.wav] [--noise-f32-file path] [--dump-f32 path] [--runs 3]"
         );
         std::process::exit(1);
     }
@@ -65,7 +65,7 @@ fn main() {
                 q8_flow = true;
                 i += 1;
             }
-            "--gpu" | "--wgpu" | "--metal" => {
+            "--gpu" | "--wgpu" | "--metal" | "--cuda" => {
                 backend = &args[i][2..];
                 i += 1;
             }
@@ -124,7 +124,13 @@ fn main() {
         ..GenParams::default()
     };
 
-    #[cfg(feature = "wgpu-gpu")]
+    #[cfg(any(
+        feature = "wgpu-gpu",
+        all(
+            any(target_os = "linux", target_os = "windows"),
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    ))]
     let tg = std::time::Instant::now();
     #[cfg(all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"))]
     let mut metal = if matches!(backend, "gpu" | "metal") {
@@ -143,6 +149,30 @@ fn main() {
                 None
             }
             Err(e) => panic!("Metal initialization failed: {e}"),
+        }
+    } else {
+        None
+    };
+    #[cfg(all(
+        any(target_os = "linux", target_os = "windows"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    let mut cuda = if matches!(backend, "gpu" | "cuda") {
+        match pokka_core::CudaEngine::new(&model, 1024) {
+            Ok(engine) => {
+                eprintln!(
+                    "Initialized native CUDA '{}' in {:.1} ms",
+                    engine.device_name(),
+                    tg.elapsed().as_secs_f64() * 1000.
+                );
+                backend = "cuda";
+                Some(engine)
+            }
+            Err(e) if backend == "gpu" => {
+                eprintln!("Native CUDA unavailable ({e}), falling back to wgpu");
+                None
+            }
+            Err(e) => panic!("CUDA initialization failed: {e}"),
         }
     } else {
         None
@@ -172,6 +202,15 @@ fn main() {
                 .unwrap()
                 .stream_tokens(&tokens, v_lat, v_frames, &params, noise, &mut emit)
                 .expect("Metal synthesis failed"),
+            #[cfg(all(
+                any(target_os = "linux", target_os = "windows"),
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            "cuda" => cuda
+                .as_mut()
+                .unwrap()
+                .stream_tokens(&tokens, v_lat, v_frames, &params, noise, &mut emit)
+                .expect("CUDA synthesis failed"),
             #[cfg(feature = "wgpu-gpu")]
             "gpu" | "wgpu" => gpu
                 .as_ref()

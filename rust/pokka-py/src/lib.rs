@@ -98,6 +98,13 @@ impl PyPokkaEngine {
                         if self.runtime.name() == "metal" {
                             return encoder.with_metal();
                         }
+                        #[cfg(all(
+                            any(target_os = "linux", target_os = "windows"),
+                            any(target_arch = "x86_64", target_arch = "aarch64")
+                        ))]
+                        if self.runtime.name() == "cuda" {
+                            return encoder.with_cuda();
+                        }
                         Ok(encoder)
                     })
                     .as_ref()

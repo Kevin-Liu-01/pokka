@@ -76,7 +76,7 @@ class PokkaTTS:
         path_or_repo: str | Path = "bgub/pokka",
         *,
         variant: str = "pokka",
-        backend: Literal["auto", "metal", "wgpu", "cpu"] = "auto",
+        backend: Literal["auto", "metal", "cuda", "wgpu", "cpu"] = "auto",
         revision: str | None = None,
         token: str | bool | None = None,
     ) -> PokkaTTS:
@@ -89,14 +89,14 @@ class PokkaTTS:
                 (``"pokka"`` / ``"flagship"`` for 25-language Pokka Q8, ``"mini"`` for
                 15-language Pokka Mini Q8, ``"web"`` / ``"mini-web"`` for the slim
                 WebGPU/WASM bundle, or an explicit subfolder name).
-            backend: ``"auto"`` selects native Metal on Apple Silicon when available,
-                then WebGPU, then CPU. Pass ``"metal"``, ``"wgpu"``, or ``"cpu"`` to
-                require a specific backend.
+            backend: ``"auto"`` selects native Metal on Apple Silicon or native CUDA on
+                NVIDIA GPUs when available, then WebGPU, then CPU. Pass ``"metal"``,
+                ``"cuda"``, ``"wgpu"``, or ``"cpu"`` to require a specific backend.
             revision: Optional HuggingFace git revision.
             token: Optional HuggingFace auth token (needed for private repos).
         """
-        if backend not in ("auto", "metal", "wgpu", "cpu"):
-            raise ValueError("backend must be 'auto', 'metal', 'wgpu' or 'cpu'")
+        if backend not in ("auto", "metal", "cuda", "wgpu", "cpu"):
+            raise ValueError("backend must be 'auto', 'metal', 'cuda', 'wgpu' or 'cpu'")
         pkg_dir = _bundle_dir(path_or_repo, variant, revision, token)
         model = RustModel(pkg_dir, backend)
         resolved_backend = model.engine.backend

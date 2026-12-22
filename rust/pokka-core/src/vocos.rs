@@ -1,5 +1,8 @@
 use crate::config::VocosConfig;
-use crate::ops::{dot_f32, fma_slice_f32, gelu_slice_inplace, layer_norm, QLinear};
+use crate::ops::{
+    dot_f32, fma_residual_inplace, fma_slice_f32, gelu_slice_inplace, layer_norm,
+    vocos_polar_to_complex, QLinear,
+};
 use crate::pool;
 use crate::safetensors::SafeTensors;
 use realfft::num_complex::Complex32;
@@ -42,17 +45,26 @@ impl CausalConv1d {
         })
     }
 
-    /// Convolve `x_cat [T_in, in_channels]` -> `out [T_in - (k - 1), out_channels]`.
-    /// When `weight_t` is provided (`[k, C]` transposed layout for depthwise conv), uses
-    /// contiguous NEON `fma_slice_f32` and parallelizes across `t_out`.
-    fn convolve(&self, x_cat: &[f32], t_in: usize, weight_t: Option<&[f32]>) -> Vec<f32> {
+    /// Convolve `x_cat [T_in, in_channels]` -> `out [T_in - (k - 1), out_channels]`,
+    /// reusing `out`'s allocation.
+    fn convolve_into(
+        &self,
+        x_cat: &[f32],
+        t_in: usize,
+        weight_t: Option<&[f32]>,
+        out: &mut Vec<f32>,
+    ) {
         let k = self.kernel_size;
         let t_out = t_in - (k - 1);
-        let mut out = vec![0.0f32; t_out * self.out_channels];
+        let needed = t_out * self.out_channels;
+        if out.len() < needed {
+            out.resize(needed, 0.0);
+        }
+        let out_slice = &mut out[..needed];
         if self.groups == self.in_channels && self.out_channels == self.in_channels {
             let c = self.in_channels;
             if let Some(wt) = weight_t {
-                pool::parallel_chunks_mut(&mut out, c, 4 * c, |elem_off, sub| {
+                pool::parallel_chunks_mut(out_slice, c, 4 * c, |elem_off, sub| {
                     let t0 = elem_off / c;
                     let nt = sub.len() / c;
                     for j in 0..nt {
@@ -68,7 +80,7 @@ impl CausalConv1d {
                 });
             } else {
                 for t in 0..t_out {
-                    let dst = &mut out[t * c..(t + 1) * c];
+                    let dst = &mut out_slice[t * c..(t + 1) * c];
                     dst.copy_from_slice(&self.bias);
                     for ki in 0..k {
                         let src = &x_cat[(t + ki) * c..(t + ki + 1) * c];
@@ -83,7 +95,7 @@ impl CausalConv1d {
             let cin = self.in_channels;
             let cout = self.out_channels;
             for t in 0..t_out {
-                let dst = &mut out[t * cout..(t + 1) * cout];
+                let dst = &mut out_slice[t * cout..(t + 1) * cout];
                 for oc in 0..cout {
                     let mut acc = self.bias[oc];
                     let wbase = oc * k * cin;
@@ -96,7 +108,78 @@ impl CausalConv1d {
                 }
             }
         }
+    }
+
+    fn convolve(&self, x_cat: &[f32], t_in: usize, weight_t: Option<&[f32]>) -> Vec<f32> {
+        let mut out = Vec::new();
+        self.convolve_into(x_cat, t_in, weight_t, &mut out);
         out
+    }
+
+    /// Zero-allocation streaming step reusing caller-owned scratch buffers.
+    /// Writes `out_len * out_channels` into `out` and `out_len * in_channels` into `aligned_in`.
+    #[allow(clippy::too_many_arguments)]
+    fn step_into(
+        &self,
+        x: &[f32],
+        t_x: usize,
+        cache: &mut Vec<f32>,
+        pending: &mut Vec<f32>,
+        weight_t: Option<&[f32]>,
+        buf: &mut Vec<f32>,
+        x_cat: &mut Vec<f32>,
+        out: &mut Vec<f32>,
+        aligned_in: &mut Vec<f32>,
+    ) -> usize {
+        let cin = self.in_channels;
+        let t_pend = pending.len() / cin;
+        let n_buf = t_pend + t_x;
+        buf.clear();
+        buf.reserve(n_buf * cin);
+        buf.extend_from_slice(pending);
+        buf.extend_from_slice(x);
+
+        if self.right_pad == 0 {
+            pending.clear();
+            if self.left_pad == 0 {
+                self.convolve_into(buf, n_buf, weight_t, out);
+                aligned_in.clear();
+                aligned_in.extend_from_slice(buf);
+                return n_buf;
+            }
+            x_cat.clear();
+            x_cat.reserve((self.left_pad + n_buf) * cin);
+            x_cat.extend_from_slice(cache);
+            x_cat.extend_from_slice(buf);
+            self.convolve_into(x_cat, self.left_pad + n_buf, weight_t, out);
+            let keep_start = n_buf * cin;
+            cache.clear();
+            cache.extend_from_slice(&x_cat[keep_start..]);
+            aligned_in.clear();
+            aligned_in.extend_from_slice(buf);
+            return n_buf;
+        }
+
+        if n_buf <= self.right_pad {
+            pending.clear();
+            pending.extend_from_slice(buf);
+            return 0;
+        }
+        let n_out = n_buf - self.right_pad;
+        x_cat.clear();
+        x_cat.reserve((self.left_pad + n_buf) * cin);
+        x_cat.extend_from_slice(cache);
+        x_cat.extend_from_slice(buf);
+        self.convolve_into(x_cat, self.left_pad + n_buf, weight_t, out);
+        aligned_in.clear();
+        aligned_in.extend_from_slice(&buf[..n_out * cin]);
+        pending.clear();
+        pending.extend_from_slice(&buf[n_out * cin..]);
+        if self.left_pad > 0 {
+            cache.clear();
+            cache.extend_from_slice(&x_cat[n_out * cin..(n_out + self.left_pad) * cin]);
+        }
+        n_out
     }
 
     /// Stateful streaming step with arbitrary chunk length (handles both right_pad==0 and >0).
@@ -208,17 +291,20 @@ pub struct ConvNeXtBlock {
 }
 
 impl ConvNeXtBlock {
-    fn apply_pointwise(
+    fn apply_pointwise_into(
         &self,
         h: &[f32],
         res: &[f32],
         t: usize,
         h_norm: &mut Vec<f32>,
         mid: &mut Vec<f32>,
-    ) -> Vec<f32> {
+        out: &mut Vec<f32>,
+    ) {
         let d = self.dim;
         let id = self.intermediate_dim;
-        h_norm.resize(t * d, 0.0);
+        if h_norm.len() < t * d {
+            h_norm.resize(t * d, 0.0);
+        }
         pool::parallel_chunks_mut(&mut h_norm[..t * d], d, 4 * d, |elem_off, sub| {
             let t0 = elem_off / d;
             let nt = sub.len() / d;
@@ -233,59 +319,80 @@ impl ConvNeXtBlock {
                 );
             }
         });
-        mid.resize(t * id, 0.0);
-        self.pwconv1.matmul_rows(&h_norm[..t * d], t, &mut mid[..t * id]);
+        if mid.len() < t * id {
+            mid.resize(t * id, 0.0);
+        }
+        self.pwconv1
+            .matmul_rows(&h_norm[..t * d], t, &mut mid[..t * id]);
         gelu_slice_inplace(&mut mid[..t * id]);
-        let mut out = vec![0.0f32; t * d];
-        self.pwconv2.matmul_rows(&mid[..t * id], t, &mut out);
-        pool::parallel_chunks_mut(&mut out, d, 4 * d, |elem_off, sub| {
+        if out.len() < t * d {
+            out.resize(t * d, 0.0);
+        }
+        let out_slice = &mut out[..t * d];
+        self.pwconv2.matmul_rows(&mid[..t * id], t, out_slice);
+        pool::parallel_chunks_mut(out_slice, d, 4 * d, |elem_off, sub| {
             let t0 = elem_off / d;
             let nt = sub.len() / d;
             for j in 0..nt {
                 let ti = t0 + j;
                 let o = &mut sub[j * d..(j + 1) * d];
                 let r = &res[ti * d..(ti + 1) * d];
-                #[cfg(target_arch = "aarch64")]
-                {
-                    use std::arch::aarch64::*;
-                    unsafe {
-                        let po = o.as_mut_ptr();
-                        let pr = r.as_ptr();
-                        let pg = self.gamma.as_ptr();
-                        let mut ch = 0;
-                        while ch + 8 <= d {
-                            vst1q_f32(
-                                po.add(ch),
-                                vfmaq_f32(
-                                    vld1q_f32(pr.add(ch)),
-                                    vld1q_f32(po.add(ch)),
-                                    vld1q_f32(pg.add(ch)),
-                                ),
-                            );
-                            vst1q_f32(
-                                po.add(ch + 4),
-                                vfmaq_f32(
-                                    vld1q_f32(pr.add(ch + 4)),
-                                    vld1q_f32(po.add(ch + 4)),
-                                    vld1q_f32(pg.add(ch + 4)),
-                                ),
-                            );
-                            ch += 8;
-                        }
-                        while ch < d {
-                            *po.add(ch) = *pr.add(ch) + *po.add(ch) * *pg.add(ch);
-                            ch += 1;
-                        }
-                    }
-                    continue;
-                }
-                #[allow(unreachable_code)]
-                for ch in 0..d {
-                    o[ch] = r[ch] + o[ch] * self.gamma[ch];
-                }
+                fma_residual_inplace(o, r, &self.gamma);
             }
         });
+    }
+
+    fn apply_pointwise(
+        &self,
+        h: &[f32],
+        res: &[f32],
+        t: usize,
+        h_norm: &mut Vec<f32>,
+        mid: &mut Vec<f32>,
+    ) -> Vec<f32> {
+        let mut out = vec![0.0f32; t * self.dim];
+        self.apply_pointwise_into(h, res, t, h_norm, mid, &mut out);
         out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step_into(
+        &self,
+        x: &[f32],
+        t_x: usize,
+        cache: &mut Vec<f32>,
+        pending: &mut Vec<f32>,
+        weight_t: Option<&[f32]>,
+        sc: &mut VocosScratch,
+        out: &mut Vec<f32>,
+    ) -> usize {
+        if t_x == 0 {
+            return 0;
+        }
+        let n_out = self.dwconv.step_into(
+            x,
+            t_x,
+            cache,
+            pending,
+            weight_t,
+            &mut sc.conv_buf,
+            &mut sc.conv_xcat,
+            &mut sc.conv_out,
+            &mut sc.conv_res,
+        );
+        if n_out == 0 {
+            return 0;
+        }
+        let d = self.dim;
+        self.apply_pointwise_into(
+            &sc.conv_out[..n_out * d],
+            &sc.conv_res[..n_out * d],
+            n_out,
+            &mut sc.pw_norm,
+            &mut sc.pw_mid,
+            out,
+        );
+        n_out
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -325,16 +432,46 @@ impl ConvNeXtBlock {
     }
 }
 
+#[derive(Default)]
+struct VocosScratch {
+    conv_buf: Vec<f32>,
+    conv_xcat: Vec<f32>,
+    conv_out: Vec<f32>,
+    conv_res: Vec<f32>,
+    pw_norm: Vec<f32>,
+    pw_mid: Vec<f32>,
+    h_a: Vec<f32>,
+    h_b: Vec<f32>,
+    up_buf: Vec<f32>,
+    spec_buf: Vec<f32>,
+    pad_q: Vec<f32>,
+}
+
 pub struct VocosState {
     pub pre_cache: Vec<f32>,
     pub pre_pending: Vec<f32>,
     pub block_caches: Vec<Vec<f32>>,
     pub block_pendings: Vec<Vec<f32>>,
-    pw_norm: Vec<f32>,
-    pw_mid: Vec<f32>,
+    scratch: VocosScratch,
     /// 3 previous frames × 4 quarters × hop_length
     pub ola_quarters: Vec<f32>,
     pub istft_dropped: usize,
+}
+
+impl VocosState {
+    /// Reset streaming state for a new utterance while retaining allocated buffers.
+    pub fn reset(&mut self) {
+        self.pre_cache.fill(0.0);
+        self.pre_pending.clear();
+        for c in &mut self.block_caches {
+            c.fill(0.0);
+        }
+        for p in &mut self.block_pendings {
+            p.clear();
+        }
+        self.ola_quarters.fill(0.0);
+        self.istft_dropped = 0;
+    }
 }
 
 pub struct CausalVocos {
@@ -477,8 +614,7 @@ impl CausalVocos {
                 .map(|b| vec![0.0f32; b.dwconv.left_pad * self.cfg.dim])
                 .collect(),
             block_pendings: (0..self.blocks.len()).map(|_| Vec::new()).collect(),
-            pw_norm: Vec::new(),
-            pw_mid: Vec::new(),
+            scratch: VocosScratch::default(),
             ola_quarters: vec![0.0f32; 3 * 4 * self.cfg.hop_length],
             istft_dropped: 0,
         }
@@ -488,7 +624,7 @@ impl CausalVocos {
         &self,
         pad_q: &[f32],
         n_hops: usize,
-        state: &mut VocosState,
+        ola_quarters: &mut [f32],
     ) -> Vec<f32> {
         let hop = self.cfg.hop_length;
         let frame_stride = 4 * hop;
@@ -503,9 +639,7 @@ impl CausalVocos {
                 dst[j] = q0[j] + q1[j] + q2[j] + q3[j];
             }
         }
-        state
-            .ola_quarters
-            .copy_from_slice(&pad_q[n_hops * frame_stride..(n_hops + 3) * frame_stride]);
+        ola_quarters.copy_from_slice(&pad_q[n_hops * frame_stride..(n_hops + 3) * frame_stride]);
         out
     }
 
@@ -517,30 +651,52 @@ impl CausalVocos {
         let frame_stride = 4 * hop;
 
         // pad_q: [3 + s_hops, 4, hop]
-        let mut pad_q = vec![0.0f32; (3 + s_hops) * frame_stride];
+        let need_q = (3 + s_hops) * frame_stride;
+        if state.scratch.pad_q.len() < need_q {
+            state.scratch.pad_q.resize(need_q, 0.0);
+        }
+        let pad_q = &mut state.scratch.pad_q[..need_q];
         pad_q[..3 * frame_stride].copy_from_slice(&state.ola_quarters);
 
         let dst_all = &mut pad_q[3 * frame_stride..];
         pool::parallel_chunks_mut(dst_all, frame_stride, 2 * frame_stride, |elem_off, sub| {
             let s0 = elem_off / frame_stride;
             let ns = sub.len() / frame_stride;
-            let mut spectrum = vec![Complex32::new(0.0, 0.0); half];
-            let mut frame = vec![0.0f32; n_fft];
+            let mut stack_spec = [Complex32::new(0.0, 0.0); 513];
+            let mut heap_spec;
+            let spectrum: &mut [Complex32] = if half <= 513 {
+                &mut stack_spec[..half]
+            } else {
+                heap_spec = vec![Complex32::new(0.0, 0.0); half];
+                &mut heap_spec[..half]
+            };
+            let mut stack_frame = [0.0f32; 1024];
+            let mut heap_frame;
+            let frame: &mut [f32] = if n_fft <= 1024 {
+                &mut stack_frame[..n_fft]
+            } else {
+                heap_frame = vec![0.0f32; n_fft];
+                &mut heap_frame[..n_fft]
+            };
             let mut scratch = self.irfft.make_scratch_vec();
             for j in 0..ns {
                 let s = s0 + j;
                 let row = &spec_params[s * stride..(s + 1) * stride];
-                for k in 0..half {
-                    let lm = row[k].clamp(self.cfg.log_mag_min, self.cfg.log_mag_max);
-                    let mag = lm.exp();
-                    let ph = row[half + k];
-                    let (sin_p, cos_p) = ph.sin_cos();
-                    spectrum[k] = Complex32::new(mag * cos_p, mag * sin_p);
-                }
+                // SAFETY: Complex32 is #[repr(C)] { re: f32, im: f32 }.
+                let spec_f32 = unsafe {
+                    std::slice::from_raw_parts_mut(spectrum.as_mut_ptr() as *mut f32, 2 * half)
+                };
+                vocos_polar_to_complex(
+                    &row[..half],
+                    &row[half..2 * half],
+                    self.cfg.log_mag_min,
+                    self.cfg.log_mag_max,
+                    spec_f32,
+                );
                 spectrum[0].im = 0.0;
                 spectrum[half - 1].im = 0.0;
                 self.irfft
-                    .process_with_scratch(&mut spectrum, &mut frame, &mut scratch)
+                    .process_with_scratch(spectrum, frame, &mut scratch)
                     .expect("irfft failed");
                 let dst = &mut sub[j * frame_stride..(j + 1) * frame_stride];
                 for i in 0..n_fft {
@@ -549,7 +705,7 @@ impl CausalVocos {
             }
         });
 
-        self.overlap_add_quarters(&pad_q, s_hops, state)
+        self.overlap_add_quarters(pad_q, s_hops, &mut state.ola_quarters)
     }
 
     fn istft_ola_flush_zeros(&self, n_hops: usize, state: &mut VocosState) -> Vec<f32> {
@@ -557,9 +713,14 @@ impl CausalVocos {
             return Vec::new();
         }
         let frame_stride = 4 * self.cfg.hop_length;
-        let mut pad_q = vec![0.0f32; (3 + n_hops) * frame_stride];
+        let need_q = (3 + n_hops) * frame_stride;
+        if state.scratch.pad_q.len() < need_q {
+            state.scratch.pad_q.resize(need_q, 0.0);
+        }
+        let pad_q = &mut state.scratch.pad_q[..need_q];
         pad_q[..3 * frame_stride].copy_from_slice(&state.ola_quarters);
-        self.overlap_add_quarters(&pad_q, n_hops, state)
+        pad_q[3 * frame_stride..].fill(0.0);
+        self.overlap_add_quarters(pad_q, n_hops, &mut state.ola_quarters)
     }
 
     fn trim_startup(&self, wav: Vec<f32>, state: &mut VocosState) -> Vec<f32> {
@@ -577,9 +738,18 @@ impl CausalVocos {
         wav[to_drop * hop..].to_vec()
     }
 
-    fn upsample_pre(&self, pre_h: &[f32], m_emit: usize) -> (Vec<f32>, usize) {
+    fn upsample_pre_into(
+        &self,
+        pre_h: &[f32],
+        m_emit: usize,
+        h_norm: &mut Vec<f32>,
+        up: &mut Vec<f32>,
+        h_out: &mut Vec<f32>,
+    ) -> usize {
         let d = self.cfg.dim;
-        let mut h_norm = vec![0.0f32; m_emit * d];
+        if h_norm.len() < m_emit * d {
+            h_norm.resize(m_emit * d, 0.0);
+        }
         for i in 0..m_emit {
             layer_norm(
                 &pre_h[i * d..(i + 1) * d],
@@ -590,36 +760,63 @@ impl CausalVocos {
             );
         }
         let s_up = m_emit * self.cfg.upsample_factor;
-        let mut up = vec![0.0f32; s_up * d];
-        self.up_proj.matmul_rows(&h_norm, m_emit, &mut up);
-        let mut h = vec![0.0f32; s_up * d];
+        if up.len() < s_up * d {
+            up.resize(s_up * d, 0.0);
+        }
+        self.up_proj
+            .matmul_rows(&h_norm[..m_emit * d], m_emit, &mut up[..s_up * d]);
+        if h_out.len() < s_up * d {
+            h_out.resize(s_up * d, 0.0);
+        }
         for i in 0..s_up {
             layer_norm(
                 &up[i * d..(i + 1) * d],
                 &self.up_norm_w,
                 &self.up_norm_b,
                 1e-6,
-                &mut h[i * d..(i + 1) * d],
+                &mut h_out[i * d..(i + 1) * d],
             );
         }
+        s_up
+    }
+
+    fn upsample_pre(&self, pre_h: &[f32], m_emit: usize) -> (Vec<f32>, usize) {
+        let mut h_norm = Vec::new();
+        let mut up = Vec::new();
+        let mut h = Vec::new();
+        let s_up = self.upsample_pre_into(pre_h, m_emit, &mut h_norm, &mut up, &mut h);
+        h.truncate(s_up * self.cfg.dim);
         (h, s_up)
     }
 
     fn decode_head(&self, h: &[f32], cur_t: usize, state: &mut VocosState) -> Vec<f32> {
         let d = self.cfg.dim;
-        let mut fn_h = vec![0.0f32; cur_t * d];
+        let fn_len = cur_t * d;
+        if state.scratch.pw_norm.len() < fn_len {
+            state.scratch.pw_norm.resize(fn_len, 0.0);
+        }
         for i in 0..cur_t {
             layer_norm(
                 &h[i * d..(i + 1) * d],
                 &self.final_norm_w,
                 &self.final_norm_b,
                 1e-6,
-                &mut fn_h[i * d..(i + 1) * d],
+                &mut state.scratch.pw_norm[i * d..(i + 1) * d],
             );
         }
-        let mut spec = vec![0.0f32; cur_t * (self.cfg.n_fft + 2)];
-        self.head.matmul_rows(&fn_h, cur_t, &mut spec);
-        let wav = self.istft_ola(&spec, cur_t, state);
+        let spec_len = cur_t * (self.cfg.n_fft + 2);
+        if state.scratch.spec_buf.len() < spec_len {
+            state.scratch.spec_buf.resize(spec_len, 0.0);
+        }
+        self.head.matmul_rows(
+            &state.scratch.pw_norm[..fn_len],
+            cur_t,
+            &mut state.scratch.spec_buf[..spec_len],
+        );
+        // Move spec_buf out temporarily so `istft_ola` can mutably borrow `state.scratch.pad_q`.
+        let spec = std::mem::take(&mut state.scratch.spec_buf);
+        let wav = self.istft_ola(&spec[..spec_len], cur_t, state);
+        state.scratch.spec_buf = spec;
         self.trim_startup(wav, state)
     }
 
@@ -628,32 +825,54 @@ impl CausalVocos {
         if m == 0 {
             return Vec::new();
         }
-        let (pre_h, m_emit, _) =
-            self.pre_conv
-                .step(frames, m, &mut state.pre_cache, &mut state.pre_pending);
+        let d = self.cfg.dim;
+        let m_emit = self.pre_conv.step_into(
+            frames,
+            m,
+            &mut state.pre_cache,
+            &mut state.pre_pending,
+            None,
+            &mut state.scratch.conv_buf,
+            &mut state.scratch.conv_xcat,
+            &mut state.scratch.conv_out,
+            &mut state.scratch.conv_res,
+        );
         if m_emit == 0 {
             return Vec::new();
         }
-        let (mut h, mut cur_t) = self.upsample_pre(&pre_h, m_emit);
+        let mut h_in = std::mem::take(&mut state.scratch.h_a);
+        let mut h_out = std::mem::take(&mut state.scratch.h_b);
+        let mut cur_t = self.upsample_pre_into(
+            &state.scratch.conv_out[..m_emit * d],
+            m_emit,
+            &mut state.scratch.pw_norm,
+            &mut state.scratch.up_buf,
+            &mut h_in,
+        );
 
         for (idx, blk) in self.blocks.iter().enumerate() {
-            let (nh, nt) = blk.step_with_wt(
-                &h,
+            let nt = blk.step_into(
+                &h_in[..cur_t * d],
                 cur_t,
                 &mut state.block_caches[idx],
                 &mut state.block_pendings[idx],
                 Some(&self.dw_weights_t[idx]),
-                &mut state.pw_norm,
-                &mut state.pw_mid,
+                &mut state.scratch,
+                &mut h_out,
             );
-            h = nh;
+            std::mem::swap(&mut h_in, &mut h_out);
             cur_t = nt;
             if cur_t == 0 {
+                state.scratch.h_a = h_in;
+                state.scratch.h_b = h_out;
                 return Vec::new();
             }
         }
 
-        self.decode_head(&h, cur_t, state)
+        let wav = self.decode_head(&h_in[..cur_t * d], cur_t, state);
+        state.scratch.h_a = h_in;
+        state.scratch.h_b = h_out;
+        wav
     }
 
     /// Flush bounded lookahead buffers at EOS.
@@ -681,8 +900,8 @@ impl CausalVocos {
                     &mut state.block_caches[idx],
                     &mut state.block_pendings[idx],
                     wt,
-                    &mut state.pw_norm,
-                    &mut state.pw_mid,
+                    &mut state.scratch.pw_norm,
+                    &mut state.scratch.pw_mid,
                 );
                 if ts > 0 {
                     combined.extend_from_slice(&hs);
@@ -693,8 +912,8 @@ impl CausalVocos {
                 &mut state.block_caches[idx],
                 &mut state.block_pendings[idx],
                 wt,
-                &mut state.pw_norm,
-                &mut state.pw_mid,
+                &mut state.scratch.pw_norm,
+                &mut state.scratch.pw_mid,
             );
             if tf > 0 {
                 combined.extend_from_slice(&hf);

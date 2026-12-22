@@ -330,13 +330,23 @@ impl MetalEngine {
             batch.submit();
             fill_noise(first_end..limit);
             let chunk = params.chunk_frames.clamp(1, MAX_BATCH);
+            let max_onset_step = first_end + 8;
+            let mut speech_started = false;
             let mut decode_ms = 0.;
             let mut vocos_ms = 0.;
             loop {
+                // Keep emitting 1 frame at a time until speech onset passes
+                // `StreamSilenceTrimmer::THR`, preventing a chunk-frame TTFA cliff
+                // when frame 0 starts with quiet silence.
+                let cur_chunk = if !speech_started && batch.end < max_onset_step {
+                    1
+                } else {
+                    chunk
+                };
                 // Encode N+1 on the CPU during N's GPU work. Wait only for
                 // EOS before submitting it, while N's vocoder is running.
                 let mut next = (batch.end < limit)
-                    .then(|| prepare(batch.end, (batch.end + chunk).min(limit), batch.index ^ 1));
+                    .then(|| prepare(batch.end, (batch.end + cur_chunk).min(limit), batch.index ^ 1));
                 wait(&batch.decode)?;
                 if batch.start == 0 {
                     wait(&prefill)?;
@@ -370,10 +380,14 @@ impl MetalEngine {
                     .samples
                     .min((stats.steps.saturating_sub(2) * FRAME).saturating_sub(stats.samples));
                 if n > 0 {
+                    let pcm = Output::read(&out.pcm, 0, n);
+                    if !speech_started && crate::model::has_speech_energy(pcm) {
+                        speech_started = true;
+                    }
                     if stats.samples == 0 {
                         stats.ttfa_ms = start.elapsed().as_secs_f64() * 1000.;
                     }
-                    if !emit(Output::read(&out.pcm, 0, n)) {
+                    if !emit(pcm) {
                         if let Some(b) = next {
                             wait(&b.audio)?;
                         }

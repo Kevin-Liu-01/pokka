@@ -24,7 +24,12 @@ impl Precision {
     }
     fn cast(self, x: &mut Matrix) {
         if self.fp16 {
-            x.mapv_inplace(|v| self.round(v));
+            let slice = x.as_slice_mut().unwrap();
+            crate::pool::parallel_chunks_mut(slice, 64, 4096, |_, sub| {
+                for v in sub {
+                    *v = self.round(*v);
+                }
+            });
         }
     }
     fn elu(self, x: f32) -> f32 {
@@ -35,6 +40,26 @@ impl Precision {
         } else {
             x.exp_m1()
         }
+    }
+    fn elu_inplace(self, x: &mut Matrix) {
+        let slice = x.as_slice_mut().unwrap();
+        crate::pool::parallel_chunks_mut(slice, 64, 4096, |_, sub| {
+            for v in sub {
+                *v = self.elu(*v);
+            }
+        });
+    }
+    fn elu_copy(self, x: &Matrix) -> Matrix {
+        let src = x.as_slice().unwrap();
+        let mut out = Matrix::zeros(x.dim());
+        let dst = out.as_slice_mut().unwrap();
+        crate::pool::parallel_chunks_mut(dst, 64, 4096, |off, sub| {
+            let n = sub.len();
+            for (d, &s) in sub.iter_mut().zip(&src[off..off + n]) {
+                *d = self.elu(s);
+            }
+        });
+        out
     }
 }
 
@@ -124,11 +149,15 @@ impl Conv {
         .unwrap();
         let mut y = project(windows, &self.weight);
         if let Some(bias) = &self.bias {
-            for row in y.as_slice_mut().unwrap().chunks_exact_mut(bias.len()) {
-                for (v, b) in row.iter_mut().zip(bias) {
-                    *v = precision.round(precision.round(*v) + b);
+            let width = bias.len();
+            let slice = y.as_slice_mut().unwrap();
+            crate::pool::parallel_chunks_mut(slice, width, 64 * width, |_, sub| {
+                for row in sub.chunks_exact_mut(width) {
+                    for (v, b) in row.iter_mut().zip(bias) {
+                        *v = precision.round(precision.round(*v) + b);
+                    }
                 }
-            }
+            });
         } else {
             precision.cast(&mut y);
         }
@@ -180,60 +209,98 @@ impl Block {
         precision.cast(&mut projected);
         let qkv = projected.as_slice_mut().unwrap();
         let freq: [f32; 32] = std::array::from_fn(|i| 10000f32.powf(-(i as f32) / 32.));
-        for (pos, row) in qkv.chunks_exact_mut(1536).enumerate() {
-            for head in row[..1024].chunks_exact_mut(64) {
-                ops::apply_partial_rope_inplace(head, pos, &freq);
+        crate::pool::parallel_chunks_mut(qkv, 1536, 16 * 1536, |elem_off, sub| {
+            let pos0 = elem_off / 1536;
+            for (j, row) in sub.chunks_exact_mut(1536).enumerate() {
+                let pos = pos0 + j;
+                for head in row[..1024].chunks_exact_mut(64) {
+                    ops::apply_partial_rope_inplace(head, pos, &freq);
+                }
             }
-        }
+        });
         precision.cast(&mut projected);
         let qkv = projected.as_slice().unwrap();
         let mut y = Matrix::zeros(x.dim());
-        for (pos, row) in y.as_slice_mut().unwrap().chunks_exact_mut(512).enumerate() {
-            let start = (pos + 1).saturating_sub(250);
-            for (h, head) in row.chunks_exact_mut(64).enumerate() {
-                let offset = pos * 1536 + h * 64;
-                let q = &qkv[offset..offset + 64];
-                let mut scores = [0.; 250];
-                let scores = &mut scores[..pos + 1 - start];
-                for (j, score) in scores.iter_mut().enumerate() {
-                    let k = (start + j) * 1536 + 512 + h * 64;
-                    *score = ops::dot_f32(q, &qkv[k..k + 64]) * 0.125;
-                }
-                ops::softmax_inplace(scores);
-                for (j, &score) in scores.iter().enumerate() {
-                    let v = (start + j) * 1536 + 1024 + h * 64;
-                    for (a, b) in head.iter_mut().zip(&qkv[v..v + 64]) {
-                        *a += score * b;
+        crate::pool::parallel_chunks_mut(
+            y.as_slice_mut().unwrap(),
+            512,
+            8 * 512,
+            |elem_off, sub| {
+                let pos0 = elem_off / 512;
+                for (j, row) in sub.chunks_exact_mut(512).enumerate() {
+                    let pos = pos0 + j;
+                    let start = (pos + 1).saturating_sub(250);
+                    for (h, head) in row.chunks_exact_mut(64).enumerate() {
+                        let offset = pos * 1536 + h * 64;
+                        let q = &qkv[offset..offset + 64];
+                        let mut scores = [0.; 250];
+                        let scores = &mut scores[..pos + 1 - start];
+                        for (k_idx, score) in scores.iter_mut().enumerate() {
+                            let k = (start + k_idx) * 1536 + 512 + h * 64;
+                            *score = ops::dot_f32(q, &qkv[k..k + 64]) * 0.125;
+                        }
+                        ops::softmax_inplace(scores);
+                        for (k_idx, &score) in scores.iter().enumerate() {
+                            let v = (start + k_idx) * 1536 + 1024 + h * 64;
+                            ops::axpy_f32(head, &qkv[v..v + 64], score);
+                        }
                     }
                 }
-            }
-        }
+            },
+        );
         precision.cast(&mut y);
         project(y.view(), &self.out)
     }
     fn forward(&self, x: &mut Matrix, precision: Precision) {
         let mut n = Matrix::zeros(x.dim());
+        let width = x.ncols();
         for (i, (weight, bias)) in self.norm.iter().enumerate() {
-            for (src, dst) in x.outer_iter().zip(n.outer_iter_mut()) {
-                ops::layer_norm(
-                    src.as_slice().unwrap(),
-                    weight,
-                    bias,
-                    1e-5,
-                    dst.into_slice().unwrap(),
-                );
-            }
+            let x_slice = x.as_slice().unwrap();
+            crate::pool::parallel_chunks_mut(
+                n.as_slice_mut().unwrap(),
+                width,
+                16 * width,
+                |elem_off, sub| {
+                    let row0 = elem_off / width;
+                    for (j, dst) in sub.chunks_exact_mut(width).enumerate() {
+                        let src = &x_slice[(row0 + j) * width..(row0 + j + 1) * width];
+                        ops::layer_norm(src, weight, bias, 1e-5, dst);
+                    }
+                },
+            );
             precision.cast(&mut n);
             let y = if i == 0 {
                 self.attention(&n, precision)
             } else {
                 let mut hidden = project(n.view(), &self.up);
-                hidden.mapv_inplace(|v| precision.round(ops::gelu_exact(precision.round(v))));
+                crate::pool::parallel_chunks_mut(
+                    hidden.as_slice_mut().unwrap(),
+                    64,
+                    4096,
+                    |_, sub| {
+                        for v in sub {
+                            *v = precision.round(ops::gelu_exact(precision.round(*v)));
+                        }
+                    },
+                );
                 project(hidden.view(), &self.down)
             };
-            for ((a, b), scale) in x.iter_mut().zip(y.iter()).zip(self.scale[i].iter().cycle()) {
-                *a = precision.round(*a + precision.round(precision.round(*b) * scale));
-            }
+            let y_slice = y.as_slice().unwrap();
+            let scale = &self.scale[i];
+            crate::pool::parallel_chunks_mut(
+                x.as_slice_mut().unwrap(),
+                width,
+                16 * width,
+                |elem_off, sub| {
+                    let y_sub = &y_slice[elem_off..elem_off + sub.len()];
+                    for (row_x, row_y) in sub.chunks_exact_mut(width).zip(y_sub.chunks_exact(width))
+                    {
+                        for ((a, &b), &s) in row_x.iter_mut().zip(row_y).zip(scale) {
+                            *a = precision.round(*a + precision.round(precision.round(b) * s));
+                        }
+                    }
+                },
+            );
         }
     }
 }
@@ -250,20 +317,24 @@ pub(crate) struct CpuMimiEncoder {
 impl CpuMimiEncoder {
     fn encode(&self, samples: &[f32]) -> Result<Vec<f32>, String> {
         let p = self.precision;
-        let elu = |x| p.elu(x);
         let mut padded = Matrix::zeros((samples.len().next_multiple_of(1920), 1));
         padded.as_slice_mut().unwrap()[..samples.len()].copy_from_slice(samples);
         p.cast(&mut padded);
         let mut x = self.input.forward(&padded, p)?;
         for [a, b, down] in &self.stages {
-            let mut residual = a.forward(&x.mapv(elu), p)?;
-            residual.mapv_inplace(elu);
-            x += &b.forward(&residual, p)?;
-            p.cast(&mut x);
-            x.mapv_inplace(elu);
+            let mut residual = a.forward(&p.elu_copy(&x), p)?;
+            p.elu_inplace(&mut residual);
+            let delta = b.forward(&residual, p)?;
+            let d_slice = delta.as_slice().unwrap();
+            crate::pool::parallel_chunks_mut(x.as_slice_mut().unwrap(), 64, 4096, |off, sub| {
+                let n = sub.len();
+                for (xv, &dv) in sub.iter_mut().zip(&d_slice[off..off + n]) {
+                    *xv = p.elu(p.round(*xv + dv));
+                }
+            });
             x = down.forward(&x, p)?;
         }
-        x.mapv_inplace(elu);
+        p.elu_inplace(&mut x);
         x = self.output.forward(&x, p)?;
         for block in &self.blocks {
             block.forward(&mut x, p);
@@ -276,6 +347,11 @@ enum Backend {
     Cpu(CpuMimiEncoder),
     #[cfg(all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"))]
     Metal(crate::metal_backend::MimiMetalEncoder),
+    #[cfg(all(
+        any(target_os = "linux", target_os = "windows"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    Cuda(Box<crate::cuda_backend::MimiCudaEncoder>),
 }
 
 pub struct MimiEncoder {
@@ -354,6 +430,19 @@ impl MimiEncoder {
             _ => Ok(self),
         }
     }
+    /// Upload the full Mimi encoder onto CUDA for GPU execution.
+    #[cfg(all(
+        any(target_os = "linux", target_os = "windows"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub fn with_cuda(self) -> Result<Self, String> {
+        match self.backend {
+            Backend::Cpu(ref cpu) if cpu.precision.fp16 => Ok(Self {
+                backend: Backend::Cuda(Box::new(crate::cuda_backend::MimiCudaEncoder::new(cpu)?)),
+            }),
+            _ => Ok(self),
+        }
+    }
     /// Encode mono 24 kHz samples into one 32-dimensional vector per 80 ms.
     pub fn encode(&self, samples: &[f32]) -> Result<Vec<f32>, String> {
         if samples.is_empty() || !samples.iter().all(|s| s.is_finite()) {
@@ -363,6 +452,11 @@ impl MimiEncoder {
             Backend::Cpu(cpu) => cpu.encode(samples),
             #[cfg(all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"))]
             Backend::Metal(gpu) => gpu.encode(samples),
+            #[cfg(all(
+                any(target_os = "linux", target_os = "windows"),
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            Backend::Cuda(gpu) => gpu.encode(samples),
         }
     }
 }
@@ -392,9 +486,17 @@ mod tests {
         assert_eq!(full.elu(-0.0001), (-0.0001_f32).exp_m1());
     }
 
-    #[cfg(all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"))]
-    #[test]
-    fn metal_mimi_encoder_parity() {
+    #[cfg(any(
+        all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"),
+        all(
+            any(target_os = "linux", target_os = "windows"),
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    ))]
+    fn assert_gpu_mimi_parity(
+        label: &str,
+        run_gpu: impl FnOnce(&CpuMimiEncoder) -> Box<dyn Fn(&[f32]) -> Result<Vec<f32>, String>>,
+    ) {
         fn rand_vec(seed: &mut u64, n: usize, scale: f32) -> Vec<f32> {
             (0..n)
                 .map(|_| {
@@ -434,17 +536,11 @@ mod tests {
             Block {
                 norm: [
                     (
-                        rand_vec(seed, 512, 0.2)
-                            .into_iter()
-                            .map(|v| 1.0 + v)
-                            .collect(),
+                        rand_vec(seed, 512, 0.2).into_iter().map(|v| 1.0 + v).collect(),
                         rand_vec(seed, 512, 0.02),
                     ),
                     (
-                        rand_vec(seed, 512, 0.2)
-                            .into_iter()
-                            .map(|v| 1.0 + v)
-                            .collect(),
+                        rand_vec(seed, 512, 0.2).into_iter().map(|v| 1.0 + v).collect(),
                         rand_vec(seed, 512, 0.02),
                     ),
                 ],
@@ -473,7 +569,7 @@ mod tests {
             blocks: [make_block(&mut seed), make_block(&mut seed)],
             downsample: make_conv(&mut seed, 512, 32, 32, 16, false),
         };
-        let gpu = crate::metal_backend::MimiMetalEncoder::new(&cpu).unwrap();
+        let encode_gpu = run_gpu(&cpu);
 
         // Exercise 1-frame (<1920), 3-frame, and 17-frame (T3 = 272 > window 250) clips.
         for n_samples in [500usize, 4340, 32_000] {
@@ -481,19 +577,13 @@ mod tests {
                 .map(|i| ((i as f32) * 0.031).sin() * 0.4 + ((i as f32) * 0.073).cos() * 0.2)
                 .collect();
             let ref_out = cpu.encode(&audio).unwrap();
-            let got_out = gpu.encode(&audio).unwrap();
+            let got_out = encode_gpu(&audio).unwrap();
             assert_eq!(ref_out.len(), got_out.len());
             assert!(got_out.iter().all(|v| v.is_finite()));
-            let mut max_abs = 0.0f32;
-            let mut sq_err = 0.0f64;
-            let mut dot = 0.0f64;
-            let mut na = 0.0f64;
-            let mut nb = 0.0f64;
+            let (mut max_abs, mut sq_err, mut dot, mut na, mut nb) = (0.0f32, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
             for (&a, &b) in ref_out.iter().zip(&got_out) {
                 let d = (a - b).abs();
-                if d > max_abs {
-                    max_abs = d;
-                }
+                max_abs = max_abs.max(d);
                 sq_err += (d as f64) * (d as f64);
                 dot += (a as f64) * (b as f64);
                 na += (a as f64) * (a as f64);
@@ -501,13 +591,32 @@ mod tests {
             }
             let rms = (sq_err / ref_out.len() as f64).sqrt();
             let cos = dot / (na.sqrt() * nb.sqrt());
-            eprintln!("synthetic Mimi parity (n={n_samples}): max_abs={max_abs:.6}, rms={rms:.6}, cos={cos:.8}");
-            assert!(
-                max_abs < 2e-2,
-                "max_abs={max_abs} too large for n={n_samples}"
-            );
+            eprintln!("{label} synthetic Mimi parity (n={n_samples}): max_abs={max_abs:.6}, rms={rms:.6}, cos={cos:.8}");
+            assert!(max_abs < 2e-2, "max_abs={max_abs} too large for n={n_samples}");
             assert!(rms < 2e-3, "rms={rms} too large for n={n_samples}");
             assert!(cos > 0.9999, "cos={cos} too low for n={n_samples}");
         }
+    }
+
+    #[cfg(all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn metal_mimi_encoder_parity() {
+        assert_gpu_mimi_parity("Metal", |cpu| {
+            let gpu = crate::metal_backend::MimiMetalEncoder::new(cpu).unwrap();
+            Box::new(move |audio| gpu.encode(audio))
+        });
+    }
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "windows"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    #[ignore = "requires NVIDIA CUDA GPU"]
+    fn cuda_mimi_encoder_parity() {
+        assert_gpu_mimi_parity("CUDA", |cpu| {
+            let gpu = crate::cuda_backend::MimiCudaEncoder::new(cpu).unwrap();
+            Box::new(move |audio| gpu.encode(audio))
+        });
     }
 }

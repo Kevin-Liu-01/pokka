@@ -1,7 +1,13 @@
 use pokka_core::config::VoicesRegistry;
 use pokka_core::{GenParams, GenStats, PokkaModel};
 use std::collections::HashMap;
-#[cfg(feature = "wgpu-gpu")]
+#[cfg(any(
+    feature = "wgpu-gpu",
+    all(
+        any(target_os = "linux", target_os = "windows"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
 use std::sync::Mutex;
 
 pub struct Runtime {
@@ -13,6 +19,11 @@ enum Backend {
     Cpu(Box<PokkaModel>),
     #[cfg(all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"))]
     Metal(Mutex<Box<pokka_core::MetalEngine>>),
+    #[cfg(all(
+        any(target_os = "linux", target_os = "windows"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    Cuda(Mutex<Box<pokka_core::CudaEngine>>),
     #[cfg(feature = "wgpu-gpu")]
     Wgpu {
         model: Box<PokkaModel>,
@@ -31,6 +42,13 @@ impl Runtime {
             #[cfg(all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"))]
             "metal" => pokka_core::MetalEngine::from_owned(model, 1024)
                 .map(|e| Backend::Metal(Mutex::new(Box::new(e))))
+                .map_err(|(_, e)| e)?,
+            #[cfg(all(
+                any(target_os = "linux", target_os = "windows"),
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            "cuda" => pokka_core::CudaEngine::from_owned(model, 1024)
+                .map(|e| Backend::Cuda(Mutex::new(Box::new(e))))
                 .map_err(|(_, e)| e)?,
             #[cfg(feature = "wgpu-gpu")]
             "wgpu" => {
@@ -54,6 +72,14 @@ impl Runtime {
         #[cfg(all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"))]
         let model = match pokka_core::MetalEngine::from_owned(model, 1024) {
             Ok(e) => return Backend::Metal(Mutex::new(Box::new(e))),
+            Err((model, _)) => model,
+        };
+        #[cfg(all(
+            any(target_os = "linux", target_os = "windows"),
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        let model = match pokka_core::CudaEngine::from_owned(model, 1024) {
+            Ok(e) => return Backend::Cuda(Mutex::new(Box::new(e))),
             Err((model, _)) => model,
         };
         #[cfg(feature = "wgpu-gpu")]
@@ -90,6 +116,11 @@ impl Runtime {
             Backend::Cpu(_) => "cpu",
             #[cfg(all(feature = "wgpu-gpu", target_os = "macos", target_arch = "aarch64"))]
             Backend::Metal(_) => "metal",
+            #[cfg(all(
+                any(target_os = "linux", target_os = "windows"),
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            Backend::Cuda(_) => "cuda",
             #[cfg(feature = "wgpu-gpu")]
             Backend::Wgpu { .. } => "wgpu",
         }
@@ -108,6 +139,14 @@ impl Runtime {
             Backend::Metal(gpu) => gpu
                 .try_lock()
                 .map_err(|_| "Metal stream already active")?
+                .stream_until(ids, voice, frames, params, None, emit),
+            #[cfg(all(
+                any(target_os = "linux", target_os = "windows"),
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            Backend::Cuda(gpu) => gpu
+                .try_lock()
+                .map_err(|_| "CUDA stream already active")?
                 .stream_until(ids, voice, frames, params, None, emit),
             #[cfg(feature = "wgpu-gpu")]
             Backend::Wgpu { model, engine } => engine
