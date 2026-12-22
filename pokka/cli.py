@@ -20,7 +20,7 @@ def _package_version() -> str:
     try:
         return importlib.metadata.version("pokka-tts")
     except importlib.metadata.PackageNotFoundError:
-        return "1.0.0"
+        return "1.0.1"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -65,7 +65,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "-l",
         "--lang",
-        default=None,
+        default="auto",
         help="ISO language code (e.g. en, fr, es, zh, yue, ar). Auto-detected when omitted.",
     )
     p.add_argument(

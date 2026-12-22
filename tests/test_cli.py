@@ -18,6 +18,8 @@ def test_cli_build_parser_defaults() -> None:
     assert args.output == "hi.wav"
     assert args.backend == "auto"
     assert args.temp == 0.25
+    # `generate` detects the language for "auto" but rejects None.
+    assert args.lang == "auto"
 
 
 def test_cli_generates_wav_and_lists_voices(monkeypatch, tmp_path: Path, capsys) -> None:
@@ -61,3 +63,4 @@ def test_cli_generates_wav_and_lists_voices(monkeypatch, tmp_path: Path, capsys)
     data, sr = sf.read(str(out_wav))
     assert sr == 24000 and len(data) == 2400
     assert any("encode_voice" in c for c in calls)
+    assert calls[-1]["lang"] == "auto"
