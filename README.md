@@ -6,11 +6,13 @@
 
 🎧 **Listen to live samples & blind comparisons:** [**pokka.bgub.dev**](https://pokka.bgub.dev)
 
+This open-source work was sponsored by **[General Translation](https://generaltranslation.com)**, the best tool for internationalizing your apps and websites.
+
 ## Why use Pokka?
 
 - **Lightweight & self-contained:** `162 MB` (**Pokka Mini**) or `497 MB` (**Pokka**) on disk includes the Q8 transformer, pre-fused `Q8_64` flow head, Q8 **Pokka Vocos** vocoder, FP16 Mimi voice encoder, tokenizer, pure-Rust English POS heteronym tagger, pronunciation dictionaries, and built-in studio voices. Zero cloud calls, zero PyTorch or MLX dependency for inference.
 - **Ultra-fast with low-latency streaming:** On an Apple M4 Pro, **Pokka Mini runs at `75.4×` real-time (`15.1 ms` TTFA; `78.5×` / `8.7 ms` on paragraphs)** on Metal and **`39.7×` real-time** on pure-Rust CPU; **Pokka runs at `24.6×` real-time (`35.5 ms` TTFA)** on Metal and **`9.7×` real-time** on pure-Rust CPU — plus **`17.6×` RT WebGPU** and in-browser **WASM SIMD128** (`143 MB` slim bundle).
-- **Strong multilingual & zero-shot quality:** `4.325` EN Studio UTMOS22 (`11.85 dB` Praat HNR, `12.25 ¢` pitch curvature), `2.86%` 21-language MiniMax macro error (`2.62%` on Shared-14 with `0` cap-hits on Pokka Mini; `2.06%` Cantonese CER / `1.29%` Jyutping PER), and `1.40%` Seed-TTS-Eval EN WER (`2.22–2.65%` ZH CER via official `paraformer-zh`) across 400 unseen speakers.
+- **Strong multilingual & zero-shot quality:** `4.325` EN Studio UTMOS22 (`11.85 dB` Praat HNR, `12.25 ¢` pitch curvature), `2.88%` 21-language MiniMax macro error (`2.78%` for Pokka Mini on its 14 languages, with `0` cap-hits in 2,100 clips; `2.08%` Cantonese CER), and `1.40%` Seed-TTS-Eval EN WER (`2.22–2.65%` ZH CER via official `paraformer-zh`) across 400 unseen speakers.
 - **Clean, zero-GPL pronunciation frontend:** Covers 25 languages (including `en-US` / `en-GB` / `en-AU`, `pt-BR` / `pt-PT`, and 5 Arabic varieties) with deterministic text normalization (numbers, currencies, calendar dates, unit codes, abbreviations), a built-in `1.29 MB` Averaged Perceptron English POS tagger (`98.9%` heteronym accuracy across 731 Misaki heteronyms, `0.005 ms` Rust overhead), and phonetic/stress rules.
 - **Zero-shot voice cloning + 40 built-in voices:** Clone a voice from just five seconds of audio, including across languages, or choose from 40 pre-encoded studio voices. Voice encoding takes approximately 7.6 ms on Metal.
 
@@ -120,16 +122,16 @@ huggingface-cli download bgub/pokka --include "pokka-mini-web/*" --local-dir ./w
 
 ## Benchmarks at a Glance (Apple M4 Pro)
 
-| Model | Size | Languages | Voice Cloning | M4 TTFA (`3-sent`) | M4 Metal / CPU Speed | EN Studio (`N=50`) WER / UTMOS | Seed-TTS-Eval (`200+200`) EN WER / WavLM SIM | MiniMax Shared-14 (`N=700`) / All-21 Macro Error |
+| Model | Size | Languages | Voice Cloning | M4 TTFA (`3-sent`) | M4 Metal / CPU Speed | EN Studio (`N=50`) WER / UTMOS | Seed-TTS-Eval (`200+200`) EN WER / WavLM SIM | MiniMax Shared-14 (`N=2,100`) / All-21 Macro Error |
 |---|---:|---:|:---:|---:|---:|---:|---:|---:|
-| **Pokka (`pokka-q8`)** | **497 MB** | **25** | **Yes** (`7.6 ms`) | **37.0 ms** | **24.6×** / **9.7× RT** | 1.32% *(0.81% prose)* / **4.325** | **1.40%** / **0.9338** | 3.16% / **2.86%** |
-| **Pokka Mini (`pokka-mini-q8`)** | **162 MB** | **15** | **Yes** (`7.6 ms`) | **8.7 ms** | **75.4×** / **39.7× RT** | 1.20% *(0.54% prose)* / **4.061** | **1.49%** / 0.9238 | **2.62%** *(0 caps)* / — |
+| **Pokka (`pokka-q8`)** | **497 MB** | **25** | **Yes** (`7.6 ms`) | **37.0 ms** | **24.6×** / **9.7× RT** | 1.32% *(0.81% prose)* / **4.325** | **1.40%** / **0.9338** | 3.36% / **2.88%** |
+| **Pokka Mini (`pokka-mini-q8`)** | **162 MB** | **15** | **Yes** (`7.6 ms`) | **8.7 ms** | **75.4×** / **39.7× RT** | 1.20% *(0.54% prose)* / **4.061** | **1.49%** / 0.9238 | **2.78%** *(0 caps)* / — |
 | **Pokka Mini Web (`pokka-mini-web`)** | **143 MB** | **15** | Presets | **8.3 ms** | **72.4×** / **40.2× RT** | **1.08%** *(0.40% prose)* / **4.027** | — | — |
 | **Kokoro-82M (MLX BF16)** | 355 MB\* | 8 | No | 532.8 ms | 32.5× / 13.6× RT | **0.84%** *(0.67% prose)* / **4.398** | 1.91% / N/A | N/A *(8 langs)* |
 
 *\*`mlx-community/Kokoro-82M-bf16` is `327.1 MB` weights + `28.2 MB` for 54 voices (`355.3 MB`), excluding external text frontends (`~84 MB` EN `misaki`/`spacy`/`espeak`; `~436 MB` for all 8 languages incl. `unidic_lite`, `pypinyin_dict`, `jieba` → `~791 MB` total assets) and MLX/PyTorch. Pokka bundles include all frontends and studio voices with a `7.8 MB` native Rust runtime.*
 
-See **[`docs/benchmarks.md`](https://github.com/bgub/pokka/blob/main/docs/benchmarks.md)** for full 21-language MiniMax (`N=50/lang`), Seed-TTS-Eval (`200 EN + 200 ZH`), Metal/WebGPU/CPU/WASM speed & hardware-ceiling breakdowns, and Pokka Vocos evaluations.
+See **[`docs/benchmarks.md`](https://github.com/bgub/pokka/blob/main/docs/benchmarks.md)** for full 21-language MiniMax (`N=150/lang`, with Qwen3-TTS, Pocket TTS and Kokoro), Seed-TTS-Eval (`200 EN + 200 ZH`), Metal/WebGPU/CPU/WASM speed & hardware-ceiling breakdowns, and Pokka Vocos evaluations.
 
 **Languages:**
 - **Shared 15 (Pokka + Pokka Mini):** `en` (`en-US`, `en-GB`, `en-AU`), `es`, `fr`, `de`, `it`, `pt` (`pt-BR`, `pt-PT`), `ru`, `ar` (`ar-MSA`, `ar-EG`, `ar-LEV`, `ar-GLF`, `ar-MAG`), `zh`, `ja`, `ko`, `hi`, `cs`, `uk`, `fa`.
