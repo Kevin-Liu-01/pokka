@@ -29,10 +29,14 @@ function setup(useWorklet) {
     replay.paused = true;
     replay.dispatchEvent(new Event("pause"));
   };
-  replay.play = () => {
+  replay.play = async () => {
     replay.paused = false;
     replay.dispatchEvent(new Event("play"));
   };
+  function loadWav() {
+    replay.currentSrc = replay.src;
+    replay.dispatchEvent(new Event("loadedmetadata"));
+  }
   replay.pause();
 
   let worker;
@@ -53,6 +57,7 @@ function setup(useWorklet) {
 
   const sources = new Set();
   let player;
+  let audioCtx;
   globalThis.AudioWorkletNode = class {
     constructor(_, options) {
       player = new PcmPlayer(options);
@@ -63,6 +68,9 @@ function setup(useWorklet) {
     disconnect() {}
   };
   window.AudioContext = class {
+    constructor() {
+      audioCtx = this;
+    }
     currentTime = 0;
     audioWorklet = useWorklet ? { async addModule() {} } : undefined;
     createBuffer(_, length, rate) {
@@ -91,6 +99,8 @@ function setup(useWorklet) {
     () => {},
   );
   const queued = () => (useWorklet ? player.queue.length : sources.size);
+  const queuedSamples = () =>
+    useWorklet ? player.totalQueued : [...sources].reduce((n, s) => n + s.buffer.duration * 24000, 0);
   function finishChunk() {
     if (useWorklet) {
       const output = new Float32Array(128);
@@ -101,11 +111,77 @@ function setup(useWorklet) {
       src.onended();
     }
   }
-  return { elements, replay, messages, emit, queued, finishChunk, controller };
+  function playFirstHalfChunk() {
+    if (useWorklet) player.process([], [[new Float32Array(chunkSize)]]);
+    else audioCtx.currentTime = 0.02 + chunkSize / 24000 / 2;
+  }
+  return {
+    elements,
+    replay,
+    messages,
+    emit,
+    queued,
+    queuedSamples,
+    finishChunk,
+    playFirstHalfChunk,
+    loadWav,
+    controller,
+  };
 }
 
 for (const useWorklet of [true, false]) {
   const output = useWorklet ? "AudioWorklet" : "scheduled buffers";
+  test(`WAV continues from the partial chunk played by ${output}`, async (t) => {
+    const { elements, replay, messages, emit, queued, playFirstHalfChunk, loadWav, controller } =
+      setup(useWorklet);
+    t.after(() => controller.abort());
+    await elements.btnSpeak.onclick();
+    const id = messages.at(-1).id;
+    emit("chunk", id);
+    emit("chunk", id);
+    emit("done", id);
+    playFirstHalfChunk(); // Web Audio continues until the WAV can seek.
+    loadWav();
+    assert.equal(replay.currentTime, 0.05);
+    assert.equal(replay.paused, false);
+    assert.equal(queued(), 0);
+    assert.equal(elements.btnStop.disabled, false);
+
+    replay.pause();
+    replay.currentTime = 0.15;
+    await replay.play();
+    assert.equal(replay.currentTime, 0.15);
+    assert.equal(
+      messages.filter((msg) => msg.type === "speak").length,
+      1,
+      "seeking starts no new worker job",
+    );
+    assert.equal(elements.downloadWav.href, replay.src);
+  });
+
+  test(`Blocked autoplay resumes only the unplayed ${output} samples`, async (t) => {
+    const { elements, replay, messages, emit, queuedSamples, playFirstHalfChunk, loadWav, controller } =
+      setup(useWorklet);
+    t.after(() => controller.abort());
+    await elements.btnSpeak.onclick();
+    const id = messages.at(-1).id;
+    emit("chunk", id);
+    emit("chunk", id);
+    emit("done", id);
+    playFirstHalfChunk();
+    replay.play = async () => {
+      throw new DOMException("Requires a gesture", "NotAllowedError");
+    };
+    loadWav();
+    await Promise.resolve();
+    assert.equal(replay.paused, true);
+    assert.equal(replay.currentTime, 0.05);
+    assert.equal(queuedSamples(), 1.5 * chunkSize);
+    assert.equal(elements.btnStop.disabled, false);
+    elements.btnStop.onclick();
+    assert.equal(queuedSamples(), 0);
+  });
+
   test(`Speak and replay are exclusive with ${output}`, async (t) => {
     const { elements, replay, messages, emit, queued, controller } = setup(useWorklet);
     t.after(() => controller.abort());
@@ -150,7 +226,7 @@ for (const useWorklet of [true, false]) {
   });
 
   test(`Stop follows playback after synthesis with ${output}`, async (t) => {
-    const { elements, replay, messages, emit, queued, finishChunk, controller } = setup(useWorklet);
+    const { elements, replay, messages, emit, queued, finishChunk, loadWav, controller } = setup(useWorklet);
     t.after(() => controller.abort());
     const { btnSpeak, btnStop } = elements;
     await btnSpeak.onclick();
@@ -167,6 +243,8 @@ for (const useWorklet of [true, false]) {
     assert.equal(btnStop.disabled, false, "another chunk is queued");
     finishChunk();
     assert.equal(btnStop.disabled, true, "playback ended naturally");
+    loadWav();
+    assert.equal(replay.paused, true, "a fully played clip must not restart");
 
     await btnSpeak.onclick();
     const second = messages.at(-1).id;
@@ -174,6 +252,8 @@ for (const useWorklet of [true, false]) {
     emit("done", second);
     const wav = replay.src;
     btnStop.onclick();
+    loadWav();
+    assert.equal(replay.paused, true, "late WAV metadata cannot undo Stop");
     assert.equal(queued(), 0);
     assert.equal(btnStop.disabled, true);
     assert.equal(messages.at(-1).type, "speak", "a completed job needs no cancellation");

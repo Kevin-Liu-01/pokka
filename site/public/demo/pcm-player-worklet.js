@@ -12,7 +12,12 @@ class PokkaPcmPlayer extends AudioWorkletProcessor {
 
     this.port.onmessage = (e) => {
       const msg = e.data;
-      if (msg === "clear") {
+      if (msg === "clear" || msg.type === "handoff") {
+        if (msg.type === "handoff") {
+          // totalQueued includes the whole current chunk, including samples already rendered.
+          const remaining = Math.max(0, this.totalQueued - this.curPos);
+          this.port.postMessage({ type: "handoff", id: msg.id, remaining });
+        }
         this.queue = [];
         this.curChunk = null;
         this.curPos = 0.0;

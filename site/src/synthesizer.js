@@ -23,6 +23,7 @@ export function bindSynthesizer(node, signal, getSettings, onCpuFallback) {
 
   let streamedChunks = [];
   let lastWavUrl = null;
+  let pendingPcm = null;
   let waveLevels = new Array(56).fill(0.06);
 
   function isMobileSafari() {
@@ -60,6 +61,10 @@ export function bindSynthesizer(node, signal, getSettings, onCpuFallback) {
           processorOptions: { srcRate: 24000 },
         });
         playerNode.port.onmessage = ({ data }) => {
+          if (data.type === "handoff") {
+            continueInPlayer(data.id, data.remaining);
+            return;
+          }
           if (data.type !== "drained" || data.id !== drainingJobId) return;
           drainingJobId = null;
           syncStopButton();
@@ -79,11 +84,12 @@ export function bindSynthesizer(node, signal, getSettings, onCpuFallback) {
   }
 
   function clearStreamPlayback() {
+    pendingPcm = null;
     drainingJobId = null;
     if (playerNode) {
       playerNode.port.postMessage("clear");
     }
-    for (const src of fallbackSources) {
+    for (const { src } of fallbackSources) {
       try {
         src.stop();
       } catch (_) {}
@@ -109,11 +115,50 @@ export function bindSynthesizer(node, signal, getSettings, onCpuFallback) {
     const startAt = Math.max(now + 0.02, fallbackPlayTime);
     src.start(startAt);
     fallbackPlayTime = startAt + buf.duration;
-    fallbackSources.push(src);
+    fallbackSources.push({ src, startAt });
     src.onended = () => {
-      fallbackSources = fallbackSources.filter((s) => s !== src);
+      fallbackSources = fallbackSources.filter((s) => s.src !== src);
       if (fallbackSources.length === 0) syncStopButton();
     };
+  }
+
+  function trackStreamEnd(id) {
+    if (workletReady) {
+      drainingJobId = id;
+      playerNode.port.postMessage({ type: "drain", id });
+    }
+    syncStopButton();
+  }
+
+  // Count samples actually played, excluding gaps while the worker was producing speech.
+  function handOffStream() {
+    if (!pendingPcm || replayAudio.currentSrc !== lastWavUrl || !replayAudio.paused) return;
+    if (workletReady) {
+      playerNode.port.postMessage({ type: "handoff", id: activeJobId });
+    } else {
+      const now = audioCtx.currentTime;
+      const remaining = fallbackSources.reduce((sum, { src, startAt }) => {
+        const played = Math.max(0, now - startAt);
+        return sum + Math.max(0, src.buffer.duration - played);
+      }, 0);
+      continueInPlayer(activeJobId, remaining * 24000);
+    }
+  }
+
+  function continueInPlayer(id, remaining) {
+    if (signal.aborted || id !== activeJobId || !pendingPcm) return;
+    const pcm = pendingPcm;
+    clearStreamPlayback();
+    const offset = Math.max(0, pcm.length - Math.round(remaining));
+    if (offset >= pcm.length || !replayAudio.paused) return;
+    replayAudio.currentTime = offset / 24000;
+    replayAudio.play().catch((error) => {
+      // Some browsers require another gesture for media playback. Keep the stream audible.
+      if (signal.aborted || id !== activeJobId || error.name === "AbortError") return;
+      playPcmChunk(pcm.subarray(offset));
+      trackStreamEnd(id);
+    });
+    syncStopButton();
   }
 
   function encodeWav(pcm, sr = 24000) {
@@ -276,24 +321,22 @@ export function bindSynthesizer(node, signal, getSettings, onCpuFallback) {
         $("btnSpeak").disabled = false;
 
         const totalLen = streamedChunks.reduce((acc, c) => acc + c.length, 0);
-        if (totalLen && playerNode) {
-          drainingJobId = msg.id;
-          playerNode.port.postMessage({ type: "drain", id: msg.id });
-        }
-        syncStopButton();
         if (totalLen > 0) {
+          trackStreamEnd(msg.id);
           const merged = new Float32Array(totalLen);
           let off = 0;
           for (const c of streamedChunks) {
             merged.set(c, off);
             off += c.length;
           }
+          streamedChunks = [];
           const dur = totalLen / 24000;
           const elapsed = Math.max(msg.elapsedMs / 1000, 1e-4);
           $("statSpeed").textContent = `${(dur / elapsed).toFixed(2)}×`;
 
           if (lastWavUrl) URL.revokeObjectURL(lastWavUrl);
           lastWavUrl = URL.createObjectURL(encodeWav(merged, 24000));
+          pendingPcm = merged;
           replayAudio.src = lastWavUrl;
           $("downloadWav").href = lastWavUrl;
           $("replayBar").hidden = false;
@@ -302,6 +345,7 @@ export function bindSynthesizer(node, signal, getSettings, onCpuFallback) {
             false,
           );
         } else {
+          syncStopButton();
           setStatus("Stopped.", false);
         }
         drawWave();
@@ -425,7 +469,8 @@ export function bindSynthesizer(node, signal, getSettings, onCpuFallback) {
   };
   $("btnClearCache").onclick = () => worker?.postMessage({ type: "clearCache" });
 
-  // The worker can finish while seconds of streamed audio are still queued.
+  replayAudio.preload = "auto";
+  replayAudio.addEventListener("loadedmetadata", handOffStream, { signal });
   replayAudio.addEventListener(
     "play",
     () => {
