@@ -6,7 +6,7 @@
     "dev": "node scripts/assets.mjs && vite",
     "build": "node scripts/assets.mjs && vite build",
     "check": "node scripts/docs.mjs && tsc --noEmit",
-    "test": "node src/benchmarks/test.mjs"
+    "test": "node src/benchmarks/test.mjs && node --test src/synthesizer.test.mjs"
   },
   "dependencies": {
     "@bgub/fig": "2.3.0",

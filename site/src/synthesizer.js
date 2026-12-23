@@ -4,7 +4,8 @@
 const $ = (id) => document.getElementById(id);
 
 /** @returns {undefined} */
-export function bindSynthesizer(_node, signal, getSettings, onCpuFallback) {
+export function bindSynthesizer(node, signal, getSettings, onCpuFallback) {
+  const replayAudio = node.querySelector("#replayAudio");
   let worker = null;
   let modelLoaded = false;
   let loadingPromise = null;
@@ -65,7 +66,7 @@ export function bindSynthesizer(_node, signal, getSettings, onCpuFallback) {
     }
   }
 
-  function clearAudioPlayback() {
+  function clearStreamPlayback() {
     if (playerNode) {
       playerNode.port.postMessage("clear");
     }
@@ -274,7 +275,7 @@ export function bindSynthesizer(_node, signal, getSettings, onCpuFallback) {
 
           if (lastWavUrl) URL.revokeObjectURL(lastWavUrl);
           lastWavUrl = URL.createObjectURL(encodeWav(merged, 24000));
-          $("replayAudio").src = lastWavUrl;
+          replayAudio.src = lastWavUrl;
           $("downloadWav").href = lastWavUrl;
           $("replayBar").hidden = false;
           setStatus(
@@ -295,6 +296,7 @@ export function bindSynthesizer(_node, signal, getSettings, onCpuFallback) {
       }
 
       if (msg.type === "error") {
+        if (msg.id != null && msg.id !== activeJobId) return;
         isSpeaking = false;
         loadingPromise = null;
         $("btnSpeak").disabled = false;
@@ -336,27 +338,29 @@ export function bindSynthesizer(_node, signal, getSettings, onCpuFallback) {
     if (!text) return;
 
     const settings = getSettings();
+    // Replay can take over while the audio context is resuming.
+    const jobId = ++activeJobId;
+    replayAudio.pause();
+    clearStreamPlayback();
     // Unlock iOS Safari AudioContext synchronously inside user gesture!
     unlockAudioSync();
 
     $("btnSpeak").disabled = true;
     try {
       await ensureAudioOutput();
-      if (signal.aborted) return;
+      if (signal.aborted || jobId !== activeJobId) return;
       await ensureModelLoaded(settings);
-      if (signal.aborted) return;
+      if (signal.aborted || jobId !== activeJobId) return;
     } catch (_) {
-      if (signal.aborted) return;
+      if (signal.aborted || jobId !== activeJobId) return;
       $("btnSpeak").disabled = false;
       return;
     }
 
-    clearAudioPlayback();
     streamedChunks = [];
     waveLevels = new Array(56).fill(0.06);
     drawWave();
 
-    activeJobId += 1;
     isSpeaking = true;
     $("btnStop").disabled = false;
     $("metrics").hidden = false;
@@ -365,7 +369,7 @@ export function bindSynthesizer(_node, signal, getSettings, onCpuFallback) {
 
     worker.postMessage({
       type: "speak",
-      id: activeJobId,
+      id: jobId,
       text,
       ...settings,
       temp: Number($("tempInput").value) || 0.25,
@@ -373,14 +377,15 @@ export function bindSynthesizer(_node, signal, getSettings, onCpuFallback) {
     });
   }
 
-  function handleStopClick() {
+  function stopSpeech() {
     activeJobId += 1;
-    isSpeaking = false;
-    clearAudioPlayback();
-    worker?.postMessage({ type: "cancel" });
+    clearStreamPlayback();
     $("btnSpeak").disabled = false;
+    if (!isSpeaking) return;
+    isSpeaking = false;
+    worker?.postMessage({ type: "cancel" });
     $("btnStop").disabled = true;
-    setStatus("Stopped.", false);
+    setStatus("Synthesis stopped.", false);
     drawWave();
   }
 
@@ -392,8 +397,18 @@ export function bindSynthesizer(_node, signal, getSettings, onCpuFallback) {
     ensureModelLoaded().catch(() => {});
   };
   $("btnSpeak").onclick = handleSpeakClick;
-  $("btnStop").onclick = handleStopClick;
+  $("btnStop").onclick = stopSpeech;
   $("btnClearCache").onclick = () => worker?.postMessage({ type: "clearCache" });
+
+  // The worker can finish while seconds of streamed audio are still queued.
+  replayAudio.addEventListener(
+    "play",
+    () => {
+      // Speak may have paused the WAV before this event reached us.
+      if (!replayAudio.paused) stopSpeech();
+    },
+    { signal },
+  );
 
   $("textInput").addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !$("btnSpeak").disabled) {
@@ -405,7 +420,7 @@ export function bindSynthesizer(_node, signal, getSettings, onCpuFallback) {
   signal.addEventListener("abort", () => {
     worker?.terminate();
     loadReject?.(signal.reason);
-    _node.querySelector("#replayAudio")?.pause();
+    replayAudio.pause();
     playerNode?.disconnect();
     audioCtx?.close();
     if (lastWavUrl) URL.revokeObjectURL(lastWavUrl);
