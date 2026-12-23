@@ -560,3 +560,41 @@ def test_transparent_languages_injection_and_auto(fe: PokkaV5Frontend):
     assert detect_language("مرحبا بكم في العالم") == "ar"
     auto_ids = fe.encode("auto", "Bonjour, les amis sont dans la maison.")
     assert auto_ids[0] == fe.lang_token_ids["fr"]
+
+
+def test_multilingual_hard_text_and_czech_normalizer():
+    # EN/FR/ES/PT/DE hard-text: dates, phones, codes, versions, URLs/filepaths, currencies, math
+    assert normalize_text("Order 48213907 ships on 14/03 and arrives in 3-5 days.", "en") == (
+        "Order four eight two one three nine zero seven ships on March fourteenth and arrives in three to five days."
+    )
+    assert normalize_text("We raised €3.5bn for version 2.4.1.", "en") == (
+        "We raised three point five billion euros for version two point four point one."
+    )
+    assert normalize_text("Le TGV part à 14:30 et coûte 12,50 €.", "fr") == (
+        "Le T G V part à quatorze heures trente et coûte douze euros cinquante."
+    )
+    assert normalize_text("El paquete pesa 2,4 kg y cuesta 12,50 €.", "es") == (
+        "El paquete pesa dos coma cuatro kilogramos y cuesta doce euros con cincuenta."
+    )
+    assert normalize_text("Seu modelo custa R$ 4.999 e o 100º cliente ganha.", "pt") == (
+        "Seu modelo custa quatro mil novecentos e noventa e nove reais e o centésimo cliente ganha."
+    )
+    assert normalize_text("Der Vertrag beginnt am 01.01.2027 bei −12 °C.", "de") == (
+        "Der Vertrag beginnt am ersten Januar zweitausendsiebenundzwanzig bei minus zwölf Grad Celsius."
+    )
+    assert normalize_text("Wählen Sie +49 30 79460018.", "de") == (
+        "Wählen Sie plus vier neun, drei null, sieben neun vier sechs null null eins acht."
+    )
+    # Czech (bgub/pokka#3)
+    assert normalize_text("Rohlík za 5,30 Kč, cena 499,-, zisk 3 mil. $.", "cs") == (
+        "Rohlík za pět korun třicet, cena čtyři sta devadesát devět korun, zisk tři miliony dolarů."
+    )
+    assert normalize_text("5% šance, sleva 10–15 %, růst o 1,5 %.", "cs") == (
+        "pětiprocentní šance, sleva deset až patnáct procent, růst o jedna celá pět procenta."
+    )
+    assert normalize_text("Dne 1. 5. 2024 v 8:05, 1,5 l mléka, ½ lžičky soli.", "cs") == (
+        "Dne prvního května dva tisíce dvacet čtyři v osm nula pět, jeden a půl litru mléka, půl lžičky soli."
+    )
+    assert normalize_text("S 5 lidmi, ke 3 domům, 2 + 3 = 5, info@firma.cz.", "cs") == (
+        "S pěti lidmi, ke třem domům, dva plus tři se rovná pěti, info zavináč firma tečka cé zet."
+    )
