@@ -11,12 +11,13 @@ export function bindSynthesizer(node, signal, getSettings, onCpuFallback) {
   let loadingPromise = null;
   let loadResolve = null;
   let loadReject = null;
-  let isSpeaking = false;
+  let isSynthesizing = false;
   let activeJobId = 0;
 
   let audioCtx = null;
   let playerNode = null;
   let workletReady = false;
+  let drainingJobId = null;
   let fallbackPlayTime = 0;
   let fallbackSources = [];
 
@@ -58,6 +59,11 @@ export function bindSynthesizer(node, signal, getSettings, onCpuFallback) {
         playerNode = new AudioWorkletNode(audioCtx, "pokka-pcm-player", {
           processorOptions: { srcRate: 24000 },
         });
+        playerNode.port.onmessage = ({ data }) => {
+          if (data.type !== "drained" || data.id !== drainingJobId) return;
+          drainingJobId = null;
+          syncStopButton();
+        };
         playerNode.connect(audioCtx.destination);
         workletReady = true;
       } catch (_) {
@@ -66,7 +72,14 @@ export function bindSynthesizer(node, signal, getSettings, onCpuFallback) {
     }
   }
 
+  function syncStopButton() {
+    if (signal.aborted) return;
+    $("btnStop").disabled =
+      !isSynthesizing && drainingJobId === null && fallbackSources.length === 0 && replayAudio.paused;
+  }
+
   function clearStreamPlayback() {
+    drainingJobId = null;
     if (playerNode) {
       playerNode.port.postMessage("clear");
     }
@@ -77,6 +90,7 @@ export function bindSynthesizer(node, signal, getSettings, onCpuFallback) {
     }
     fallbackSources = [];
     fallbackPlayTime = audioCtx ? audioCtx.currentTime : 0;
+    syncStopButton();
   }
 
   function playPcmChunk(pcm) {
@@ -98,6 +112,7 @@ export function bindSynthesizer(node, signal, getSettings, onCpuFallback) {
     fallbackSources.push(src);
     src.onended = () => {
       fallbackSources = fallbackSources.filter((s) => s !== src);
+      if (fallbackSources.length === 0) syncStopButton();
     };
   }
 
@@ -151,7 +166,7 @@ export function bindSynthesizer(node, signal, getSettings, onCpuFallback) {
       const bh = amp * (h - 16);
       const x = startX + i * (barW + gap);
       const y = (h - bh) / 2;
-      ctx.fillStyle = isSpeaking ? "#ff8052" : "#7b7c74";
+      ctx.fillStyle = isSynthesizing ? "#ff8052" : "#7b7c74";
       ctx.beginPath();
       ctx.roundRect(x, y, barW, bh, 2);
       ctx.fill();
@@ -257,11 +272,15 @@ export function bindSynthesizer(node, signal, getSettings, onCpuFallback) {
 
       if (msg.type === "done") {
         if (msg.id !== activeJobId) return;
-        isSpeaking = false;
+        isSynthesizing = false;
         $("btnSpeak").disabled = false;
-        $("btnStop").disabled = true;
 
         const totalLen = streamedChunks.reduce((acc, c) => acc + c.length, 0);
+        if (totalLen && playerNode) {
+          drainingJobId = msg.id;
+          playerNode.port.postMessage({ type: "drain", id: msg.id });
+        }
+        syncStopButton();
         if (totalLen > 0) {
           const merged = new Float32Array(totalLen);
           let off = 0;
@@ -297,10 +316,10 @@ export function bindSynthesizer(node, signal, getSettings, onCpuFallback) {
 
       if (msg.type === "error") {
         if (msg.id != null && msg.id !== activeJobId) return;
-        isSpeaking = false;
+        isSynthesizing = false;
         loadingPromise = null;
         $("btnSpeak").disabled = false;
-        $("btnStop").disabled = true;
+        clearStreamPlayback();
         if (!modelLoaded) $("btnLoad").disabled = false;
         setStatus(`Error: ${msg.message}`, false);
         if (loadReject) {
@@ -361,8 +380,8 @@ export function bindSynthesizer(node, signal, getSettings, onCpuFallback) {
     waveLevels = new Array(56).fill(0.06);
     drawWave();
 
-    isSpeaking = true;
-    $("btnStop").disabled = false;
+    isSynthesizing = true;
+    syncStopButton();
     $("metrics").hidden = false;
     $("statTtfa").textContent = "…";
     $("statSpeed").textContent = "…";
@@ -379,14 +398,14 @@ export function bindSynthesizer(node, signal, getSettings, onCpuFallback) {
 
   function stopSpeech() {
     activeJobId += 1;
-    clearStreamPlayback();
     $("btnSpeak").disabled = false;
-    if (!isSpeaking) return;
-    isSpeaking = false;
-    worker?.postMessage({ type: "cancel" });
-    $("btnStop").disabled = true;
-    setStatus("Synthesis stopped.", false);
-    drawWave();
+    if (isSynthesizing) {
+      isSynthesizing = false;
+      worker?.postMessage({ type: "cancel" });
+      setStatus("Synthesis stopped.", false);
+      drawWave();
+    }
+    clearStreamPlayback();
   }
 
   drawWave();
@@ -397,7 +416,13 @@ export function bindSynthesizer(node, signal, getSettings, onCpuFallback) {
     ensureModelLoaded().catch(() => {});
   };
   $("btnSpeak").onclick = handleSpeakClick;
-  $("btnStop").onclick = stopSpeech;
+  $("btnStop").onclick = () => {
+    if (!replayAudio.paused) {
+      replayAudio.pause();
+      replayAudio.currentTime = 0;
+    }
+    stopSpeech();
+  };
   $("btnClearCache").onclick = () => worker?.postMessage({ type: "clearCache" });
 
   // The worker can finish while seconds of streamed audio are still queued.
@@ -409,6 +434,8 @@ export function bindSynthesizer(node, signal, getSettings, onCpuFallback) {
     },
     { signal },
   );
+  replayAudio.addEventListener("pause", syncStopButton, { signal });
+  replayAudio.addEventListener("ended", syncStopButton, { signal });
 
   $("textInput").addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !$("btnSpeak").disabled) {

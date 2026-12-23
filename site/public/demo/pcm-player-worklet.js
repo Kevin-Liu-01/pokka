@@ -8,6 +8,7 @@ class PokkaPcmPlayer extends AudioWorkletProcessor {
     this.curChunk = null;
     this.curPos = 0.0;
     this.totalQueued = 0;
+    this.drainId = null;
 
     this.port.onmessage = (e) => {
       const msg = e.data;
@@ -16,6 +17,11 @@ class PokkaPcmPlayer extends AudioWorkletProcessor {
         this.curChunk = null;
         this.curPos = 0.0;
         this.totalQueued = 0;
+        this.drainId = null;
+        return;
+      }
+      if (msg.type === "drain") {
+        this.drainId = msg.id;
         return;
       }
       if (msg instanceof Float32Array && msg.length > 0) {
@@ -55,6 +61,11 @@ class PokkaPcmPlayer extends AudioWorkletProcessor {
     const out = outputs[0][0];
     for (let i = 0; i < out.length; i++) {
       out[i] = this._nextSample();
+    }
+    // A gap between chunks is only final once synthesis has marked the end.
+    if (this.drainId !== null && this.totalQueued === 0) {
+      this.port.postMessage({ type: "drained", id: this.drainId });
+      this.drainId = null;
     }
     return true;
   }
